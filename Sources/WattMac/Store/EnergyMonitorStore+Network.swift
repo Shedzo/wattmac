@@ -14,12 +14,17 @@ extension EnergyMonitorStore {
         expandedNetworkItemID = item.id
         isLoadingEndpoints = true
         let scanner = networkScanner
+        let intel = endpointIntelligence
         let pids = item.allPIDs
         let itemID = item.id
+        let appName = item.displayName
+        let bundleID = item.bundleIdentifier
+        let kind = item.kind
 
         Task { [weak self] in
             let endpoints = await Task.detached(priority: .userInitiated) {
-                scanner.captureRemoteEndpoints(forPIDs: pids)
+                let raw = scanner.captureRemoteEndpoints(forPIDs: pids)
+                return intel.enrich(endpoints: raw, appName: appName, bundleIdentifier: bundleID, kind: kind)
             }.value
             guard let self, self.expandedNetworkItemID == itemID else { return }
             self.inspectedEndpointsByID[itemID] = endpoints

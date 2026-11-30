@@ -92,6 +92,7 @@ final class EnergyMonitorStore {
     let adaptiveModel = AdaptivePowerModel()
     let vampireDetector = VampireDetector()
     let networkScanner = NetworkFlowScanner()
+    let endpointIntelligence = EndpointIntelligence()
     let outboundDetector = OutboundAnomalyDetector()
     let autoPilotEvaluator = AutoPilotEvaluator(lowBatteryThreshold: 20)
     let notifications = NotificationManager()

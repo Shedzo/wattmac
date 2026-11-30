@@ -183,4 +183,123 @@ struct NetworkFlowTests {
         #expect(quicEp?.transport == "UDP")
         #expect(quicEp?.serviceHint == "QUIC")
     }
+
+    @Test("Identifies server organizations and assigns contextual Normal / Cloud / Check verdicts")
+    func classifiesEndpointsWithAppContext() {
+        // 1. Claude -> Anthropic official CIDR on 443 -> Normal
+        let claudeAnthropic = EndpointIntelligence.classify(
+            host: "160.79.104.10",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "Claude",
+            bundleIdentifier: "com.anthropic.claudefordesktop",
+            kind: .application
+        )
+        #expect(claudeAnthropic.organization == "Anthropic")
+        #expect(claudeAnthropic.verdict == .expected)
+
+        // 2. Claude -> Cloudflare edge on 443 -> Normal
+        let claudeCF = EndpointIntelligence.classify(
+            host: "104.18.10.2",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "Claude",
+            bundleIdentifier: "com.anthropic.claudefordesktop",
+            kind: .application
+        )
+        #expect(claudeCF.organization == "Cloudflare")
+        #expect(claudeCF.verdict == .expected)
+
+        // 3. Claude -> Known AWS IP on weird non-standard port 4444 -> À vérifier
+        let claudeWeirdPort = EndpointIntelligence.classify(
+            host: "52.10.20.30",
+            port: "4444",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "Claude",
+            bundleIdentifier: "com.anthropic.claudefordesktop",
+            kind: .application
+        )
+        #expect(claudeWeirdPort.organization == "Amazon AWS")
+        #expect(claudeWeirdPort.verdict == .unusual)
+
+        // 4. Google Drive -> Google PTR -> Normal
+        let driveGoogle = EndpointIntelligence.classify(
+            host: "142.250.74.206",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: "par10s42-in-f14.1e100.net.",
+            appName: "Google Drive",
+            bundleIdentifier: "com.google.drivefs",
+            kind: .application
+        )
+        #expect(driveGoogle.organization == "Google")
+        #expect(driveGoogle.verdict == .expected)
+
+        // 5. Proton Mail -> Proton CIDR -> Normal
+        let proton = EndpointIntelligence.classify(
+            host: "185.70.40.10",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "Proton Mail",
+            bundleIdentifier: "ch.protonmail.desktop",
+            kind: .application
+        )
+        #expect(proton.organization == "Proton")
+        #expect(proton.verdict == .expected)
+
+        // 6. Local LAN & Tailscale VPN -> Normal
+        let lan = EndpointIntelligence.classify(
+            host: "192.168.1.50",
+            port: "8080",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "node",
+            bundleIdentifier: nil,
+            kind: .background
+        )
+        #expect(lan.organization == "Réseau local (LAN)")
+        #expect(lan.verdict == .expected)
+
+        let tailscale = EndpointIntelligence.classify(
+            host: "100.80.12.4",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "ssh",
+            bundleIdentifier: nil,
+            kind: .background
+        )
+        #expect(tailscale.organization == "Tailscale VPN")
+        #expect(tailscale.verdict == .expected)
+
+        // 7. Generic app -> AWS on 443 -> Cloud
+        let genericAWS = EndpointIntelligence.classify(
+            host: "52.10.20.30",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "MyRandomApp",
+            bundleIdentifier: "com.example.random",
+            kind: .application
+        )
+        #expect(genericAWS.organization == "Amazon AWS")
+        #expect(genericAWS.verdict == .cloud)
+
+        // 8. Background CLI -> Raw unknown IP on port 4444 -> À vérifier
+        let suspicious = EndpointIntelligence.classify(
+            host: "203.0.113.42",
+            port: "4444",
+            transport: "TCP",
+            resolvedHostname: nil,
+            appName: "unknown_script",
+            bundleIdentifier: nil,
+            kind: .background
+        )
+        #expect(suspicious.organization == nil)
+        #expect(suspicious.verdict == .unusual)
+    }
 }

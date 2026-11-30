@@ -183,7 +183,30 @@ public struct OutboundFlowAlert: Sendable, Equatable {
     }
 }
 
-/// Active remote network destination observed for a process via `lsof -n -P -i` (on demand, zero sudo).
+public enum EndpointVerdict: String, Sendable, Equatable {
+    case expected // Expected server for this app (e.g. Claude -> Anthropic/Cloudflare, Safari -> HTTPS)
+    case cloud    // Identified major cloud / known domain
+    case unusual  // Unknown direct IP or non-standard port -> worth checking
+
+    public var label: String {
+        switch self {
+        case .expected: return "Normal"
+        case .cloud: return "Cloud"
+        case .unusual: return "À vérifier"
+        }
+    }
+
+    public var sortPriority: Int {
+        switch self {
+        case .unusual: return 2
+        case .cloud: return 1
+        case .expected: return 0
+        }
+    }
+}
+
+/// Active remote network destination observed for a process via `lsof -n -P -i` (on demand, zero sudo),
+/// enriched with local reverse DNS, organization identification, and contextual verdict.
 public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
     public let id: String
     public let transport: String     // TCP / UDP
@@ -191,13 +214,21 @@ public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
     public let remotePort: String    // e.g. "443"
     public let state: String         // e.g. "ESTABLISHED", "CLOSE_WAIT", ""
     public let connectionCount: Int
+    public let resolvedHostname: String?
+    public let organization: String?
+    public let verdict: EndpointVerdict
+    public let verdictReason: String
 
     public init(
         transport: String,
         remoteHost: String,
         remotePort: String,
         state: String,
-        connectionCount: Int = 1
+        connectionCount: Int = 1,
+        resolvedHostname: String? = nil,
+        organization: String? = nil,
+        verdict: EndpointVerdict = .cloud,
+        verdictReason: String = ""
     ) {
         self.id = "\(transport):\(remoteHost):\(remotePort)"
         self.transport = transport
@@ -205,6 +236,20 @@ public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
         self.remotePort = remotePort
         self.state = state
         self.connectionCount = connectionCount
+        self.resolvedHostname = resolvedHostname
+        self.organization = organization
+        self.verdict = verdict
+        self.verdictReason = verdictReason
+    }
+
+    public var primaryTitle: String {
+        if let org = organization, !org.isEmpty {
+            return org
+        }
+        if let host = resolvedHostname, !host.isEmpty {
+            return host
+        }
+        return "Serveur inconnu"
     }
 
     public var serviceHint: String? {

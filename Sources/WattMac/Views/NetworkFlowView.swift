@@ -358,39 +358,71 @@ private struct NetworkFlowRowView: View {
                     .tracking(0.4)
 
                 ForEach(endpoints.prefix(6)) { ep in
-                    HStack(spacing: 6) {
-                        Text(ep.serviceHint ?? ep.transport)
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(ep.transport == "UDP" ? .purple : .blue)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background((ep.transport == "UDP" ? Color.purple : Color.blue).opacity(0.12), in: Capsule())
+                    let vColor = verdictColor(ep.verdict)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(vColor)
+                                .frame(width: 5.5, height: 5.5)
 
-                        Text(ep.displayAddress)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.primary.opacity(0.85))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            Text(ep.primaryTitle)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
 
-                        if ep.connectionCount > 1 {
-                            Text("×\(ep.connectionCount)")
-                                .font(.system(size: 9, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                            Text(ep.verdict.label)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(vColor)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(vColor.opacity(0.13), in: Capsule())
+
+                            Spacer(minLength: 4)
+
+                            Text(ep.serviceHint ?? "\(ep.transport) :\(ep.remotePort)")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(.primary.opacity(0.06), in: Capsule())
+
+                            Button {
+                                onCopyEndpoint(ep)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Copier \(ep.displayAddress)")
                         }
 
-                        Spacer(minLength: 4)
+                        HStack(spacing: 5) {
+                            Text(ep.displayAddress)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
 
-                        Button {
-                            onCopyEndpoint(ep)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.tertiary)
+                            if ep.connectionCount > 1 {
+                                Text("×\(ep.connectionCount)")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                            }
+
+                            if !ep.verdictReason.isEmpty {
+                                Text("· \(ep.verdictReason)")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(ep.verdict == .unusual ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .help("Copier \(ep.displayAddress)")
+                        .padding(.leading, 10)
                     }
+                    .padding(.vertical, 2)
+                    .help(ep.resolvedHostname.map { "\($0) (\(ep.displayAddress))" } ?? ep.displayAddress)
                 }
 
                 if endpoints.count > 6 {
@@ -401,6 +433,14 @@ private struct NetworkFlowRowView: View {
             }
         }
         .padding(.leading, 33)
+    }
+
+    private func verdictColor(_ verdict: EndpointVerdict) -> Color {
+        switch verdict {
+        case .expected: return .green
+        case .cloud: return .blue
+        case .unusual: return .orange
+        }
     }
 
     private var outboundColor: Color {
