@@ -25,6 +25,14 @@ struct PopoverRootView: View {
                     onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
                     onContinue: { store.dismissPermissionsSheet() }
                 )
+            } else if store.showBatteryHistory {
+                BatteryHistory24hView(
+                    summary: store.batteryHistory24h,
+                    battery: store.battery,
+                    isRefreshing: store.isRefreshingBatteryHistory,
+                    onRefresh: { store.refreshBatteryHistory24h(reimportSystemLog: true) },
+                    onBack: { store.closeBatteryHistory() }
+                )
             } else {
                 mainContentView
             }
@@ -43,6 +51,7 @@ struct PopoverRootView: View {
             BatteryHeaderView(
                 battery: store.battery,
                 displayWatts: store.displayedSystemWatts,
+                history24h: store.batteryHistory24h,
                 learnedParams: store.learnedParams,
                 lastCalibrationUpdate: store.lastCalibrationUpdateDate,
                 hasMissingPermissions: store.permissionsSnapshot?.hasMissingRequiredSetup ?? false,
@@ -68,6 +77,7 @@ struct PopoverRootView: View {
                 onToggleAutoPlugInPerf: { store.autoPilotPlugInPerfEnabled.toggle() },
                 onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
                 onOpenPermissions: { store.openPermissionsSheet() },
+                onOpenHistory: { store.openBatteryHistory() },
                 onResumeAllFrozen: { store.resumeAllFrozen() },
                 onResetCalibration: { store.resetCalibration() },
                 onQuitApp: { NSApplication.shared.terminate(nil) }

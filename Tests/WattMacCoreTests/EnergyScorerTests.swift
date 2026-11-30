@@ -470,4 +470,63 @@ struct EnergyScorerTests {
         // Desktop Mac without battery -> nil (graceful fallback)
         #expect(BatterySnapshot.unavailable.percentPerMinute(forWatts: 15.0) == nil)
     }
+
+    @Test("BatteryHistoryStore parses pmset 24h log, records live samples, computes sleep drain & persists to JSON")
+    func tracks24hBatteryHistoryAndParsesPmsetLog() {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wattmac-hist-\(UUID().uuidString)")
+        let url = tmpDir.appendingPathComponent("history.json")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+
+        let now = Date(timeIntervalSince1970: 1_796_050_000)
+        let tMinus30h = now.addingTimeInterval(-30 * 3600) // must be pruned (> 24h)
+        let tMinus8h = now.addingTimeInterval(-8 * 3600)
+        let tMinus5h = now.addingTimeInterval(-5 * 3600)
+        let tMinus4h = now.addingTimeInterval(-4 * 3600)
+        let tMinus2h = now.addingTimeInterval(-2 * 3600)
+        let tMinus1h = now.addingTimeInterval(-1 * 3600)
+
+        let pmsetSample = """
+        \(df.string(from: tMinus30h)) Sleep   Entering Sleep Using Batt (Charge:100%) 300 secs
+        \(df.string(from: tMinus8h)) Sleep   Entering Sleep state Using AC (Charge:60%) 600 secs
+        \(df.string(from: tMinus5h)) Wake    Wake from Deep Idle Using AC (Charge:95%)
+        \(df.string(from: tMinus4h)) Sleep   Entering Sleep state due to 'Clamshell Sleep' Using Batt (Charge:80%) 7200 secs
+        \(df.string(from: tMinus2h)) Wake    Wake from Deep Idle Using BATT (Charge:77%)
+        """
+
+        let store = BatteryHistoryStore(storageURL: url)
+        let imported = store.importPmsetLogOutput(pmsetSample, now: now)
+        #expect(imported == 4) // 30h-old line excluded
+
+        // Record live WattMac samples over the last hour
+        store.recordLiveSample(
+            battery: BatterySnapshot(hasBattery: true, percentage: 70, state: .battery, systemWatts: 12.0, batteryFlowWatts: -12.0, maxWh: 70.0),
+            now: tMinus1h
+        )
+        store.recordLiveSample(
+            battery: BatterySnapshot(hasBattery: true, percentage: 64, state: .battery, systemWatts: 14.0, batteryFlowWatts: -14.0, maxWh: 70.0),
+            now: now
+        )
+        store.flushToDisk()
+
+        let summary = store.build24hSummary(now: now, capacityWh: 70.0)
+        #expect(summary.hourlyBuckets.count == 24)
+        #expect(summary.totalPercentCharged == 35) // 60% -> 95%
+        #expect(summary.totalPercentDrained == 31) // 95->80 (15) + 80->77 (3) + 77->70 (7) + 70->64 (6)
+        #expect(summary.sleepPercentDrained == 3)  // 80% -> 77% between Sleep & Wake
+        #expect(summary.minPercentage == 60)
+        #expect(summary.maxPercentage == 95)
+        #expect(abs((summary.averageWatts ?? 0) - 13.0) < 0.01) // avg(12, 14) = 13 W
+        #expect(summary.liveSampleCount == 2)
+        #expect(summary.pmsetSampleCount == 4)
+
+        // Verify JSON reload persistence
+        let reloaded = BatteryHistoryStore(storageURL: url)
+        let reloadedSummary = reloaded.build24hSummary(now: now, capacityWh: 70.0)
+        #expect(reloadedSummary.samples.count == summary.samples.count)
+        #expect(reloadedSummary.totalPercentDrained == 31)
+    }
 }

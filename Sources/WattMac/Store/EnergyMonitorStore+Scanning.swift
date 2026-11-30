@@ -157,6 +157,9 @@ extension EnergyMonitorStore {
         if result.0.systemWatts > 0.1 {
             recordSparklinePoint(watts: result.0.systemWatts, markedClean: false)
         }
+        if batteryHistoryStore.recordLiveSample(battery: result.0) {
+            self.batteryHistory24h = batteryHistoryStore.build24hSummary(capacityWh: result.0.effectiveCapacityWh)
+        }
 
         evaluateAutoPilotAndVampires(previousBattery: prevBatt, currentBattery: result.0, scoredItems: result.3)
     }
@@ -359,6 +362,9 @@ extension EnergyMonitorStore {
 
         if displayedSystemWatts > 0.1 {
             recordSparklinePoint(watts: displayedSystemWatts, markedClean: false)
+        }
+        if batteryHistoryStore.recordLiveSample(battery: result.0) {
+            self.batteryHistory24h = batteryHistoryStore.build24hSummary(capacityWh: result.0.effectiveCapacityWh)
         }
 
         var activeIDs = Set(result.3.map(\.id))

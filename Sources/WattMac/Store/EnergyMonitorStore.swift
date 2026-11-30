@@ -28,6 +28,9 @@ final class EnergyMonitorStore {
     // MARK: - Public Reactive State
 
     var battery: BatterySnapshot = .unavailable
+    var batteryHistory24h: BatteryHistory24hSummary = .empty
+    var showBatteryHistory: Bool = false
+    var isRefreshingBatteryHistory: Bool = false
     var usbPower: USBPowerSnapshot = .empty
     var networkSnapshot: NetworkFlowSnapshot = .empty
     var items: [AppEnergyItem] = []
@@ -93,6 +96,7 @@ final class EnergyMonitorStore {
     // MARK: - Services (internal for modular extensions)
 
     let batteryService = BatteryService()
+    let batteryHistoryStore = BatteryHistoryStore()
     let usbService = USBPowerService()
     let processScanner = ProcessScanner()
     let scorer = EnergyScorer()
@@ -153,6 +157,10 @@ final class EnergyMonitorStore {
         self.previousBatterySnapshot = initialBattery
         self.smoothedSystemWatts = initialBattery.systemWatts
         self.smoothedBaselineWatts = initialBattery.systemWatts
+        if initialBattery.hasBattery {
+            batteryHistoryStore.recordLiveSample(battery: initialBattery)
+            self.batteryHistory24h = batteryHistoryStore.build24hSummary(capacityWh: initialBattery.effectiveCapacityWh)
+        }
         if initialBattery.systemWatts > 0.1 {
             self.wattHistory.append(WattHistoryPoint(timestamp: Date(), watts: initialBattery.systemWatts, markedClean: false))
         }
@@ -162,6 +170,50 @@ final class EnergyMonitorStore {
         startBackgroundMonitor()
         Task {
             await refreshPermissions(autoPresentIfNeeded: true)
+        }
+        seed24hBatteryHistoryFromSystemLog()
+    }
+
+    func seed24hBatteryHistoryFromSystemLog() {
+        let histStore = batteryHistoryStore
+        let capWh = battery.effectiveCapacityWh
+        Task { [weak self] in
+            let summary = await Task.detached(priority: .background) { () -> BatteryHistory24hSummary in
+                _ = histStore.seedFromSystemPmsetLog()
+                return histStore.build24hSummary(capacityWh: capWh)
+            }.value
+            guard let self else { return }
+            self.batteryHistory24h = summary
+        }
+    }
+
+    func openBatteryHistory() {
+        Haptics.tick()
+        showBatteryHistory = true
+        refreshBatteryHistory24h(reimportSystemLog: batteryHistory24h.samples.count < 4)
+    }
+
+    func closeBatteryHistory() {
+        showBatteryHistory = false
+    }
+
+    func refreshBatteryHistory24h(reimportSystemLog: Bool = true) {
+        guard !isRefreshingBatteryHistory else { return }
+        isRefreshingBatteryHistory = true
+        let histStore = batteryHistoryStore
+        let capWh = battery.effectiveCapacityWh
+        let currentBatt = battery
+        Task { [weak self] in
+            let summary = await Task.detached(priority: .userInitiated) { () -> BatteryHistory24hSummary in
+                histStore.recordLiveSample(battery: currentBatt)
+                if reimportSystemLog {
+                    _ = histStore.seedFromSystemPmsetLog()
+                }
+                return histStore.build24hSummary(capacityWh: capWh)
+            }.value
+            guard let self else { return }
+            self.batteryHistory24h = summary
+            self.isRefreshingBatteryHistory = false
         }
     }
 
@@ -219,6 +271,7 @@ final class EnergyMonitorStore {
         cleaner.resumeAllFrozen()
         frozenIDs.removeAll()
         adaptiveModel.flushToDisk()
+        batteryHistoryStore.flushToDisk()
     }
 
     func popoverDidOpen() {
@@ -232,6 +285,7 @@ final class EnergyMonitorStore {
         activePollingTask?.cancel()
         activePollingTask = nil
         adaptiveModel.flushToDisk()
+        batteryHistoryStore.flushToDisk()
     }
 
     func refreshNow(userInitiated: Bool = false) {

@@ -4,6 +4,7 @@ import WattMacCore
 struct BatteryHeaderView: View {
     let battery: BatterySnapshot
     let displayWatts: Double
+    let history24h: BatteryHistory24hSummary
     let learnedParams: LearnedPowerParameters
     let lastCalibrationUpdate: Date?
     let hasMissingPermissions: Bool
@@ -29,6 +30,7 @@ struct BatteryHeaderView: View {
     let onToggleAutoPlugInPerf: () -> Void
     let onToggleLaunchAtLogin: () -> Void
     let onOpenPermissions: () -> Void
+    let onOpenHistory: () -> Void
     let onResumeAllFrozen: () -> Void
     let onResetCalibration: () -> Void
     let onQuitApp: () -> Void
@@ -47,6 +49,10 @@ struct BatteryHeaderView: View {
                 }
 
                 calibrationPill
+
+                if battery.hasBattery {
+                    history24hPill
+                }
 
                 Spacer()
 
@@ -164,7 +170,9 @@ struct BatteryHeaderView: View {
                                 )
                                 .frame(width: 72, height: 22)
                                 .padding(.bottom, 4)
-                                .help("Évolution de la conso en Watts (points verts = Clean)")
+                                .contentShape(Rectangle())
+                                .onTapGesture(perform: onOpenHistory)
+                                .help("Évolution en Watts · Cliquer pour ouvrir l’historique 24h")
                             }
                         }
 
@@ -255,6 +263,38 @@ struct BatteryHeaderView: View {
                     .strokeBorder(.primary.opacity(0.07), lineWidth: 1)
             )
         }
+    }
+
+    private var history24hPill: some View {
+        Button(action: onOpenHistory) {
+            HStack(spacing: 3) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 8.5, weight: .semibold))
+                Text("24h")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.blue)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.blue.opacity(0.11), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(history24hTooltip)
+    }
+
+    private var history24hTooltip: String {
+        if history24h.samples.count >= 2 {
+            var parts = ["Historique batterie 24h : -\(history24h.totalPercentDrained)% utilisés"]
+            if let avgW = history24h.averageWatts {
+                parts.append(String(format: "%.1f W moy.", avgW))
+            }
+            if history24h.sleepPercentDrained > 0 {
+                parts.append("-\(history24h.sleepPercentDrained)% en veille")
+            }
+            return parts.joined(separator: " · ") + " (cliquer pour ouvrir)"
+        }
+        return "Voir l’historique batterie des dernières 24h"
     }
 
     private var calibrationPill: some View {
