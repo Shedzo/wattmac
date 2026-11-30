@@ -858,7 +858,7 @@ final class EnergyMonitorStore {
         backgroundBatteryTask?.cancel()
         backgroundBatteryTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(45))
+                try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled, let self else { break }
                 if !self.isPopoverVisible {
                     await self.performLightweightBackgroundSample()
@@ -867,9 +867,10 @@ final class EnergyMonitorStore {
         }
     }
 
+    /// Takes a clean 2-second aligned (t=0, t=2s) measurement pair once per minute while idle:
+    /// CPU, wakeups, disk I/O, and averaged Watts are synchronized on the exact same 2s window,
+    /// eliminating temporal attenuation bias at ~0.01% CPU cost.
     private func performLightweightBackgroundSample() async {
-        let runningApps = processScanner.captureRunningApps()
-        let prev = previousSamples
         let currentFrozen = frozenIDs
         let batterySvc = batteryService
         let usbSvc = usbService
@@ -878,37 +879,53 @@ final class EnergyMonitorStore {
         let adviceSvc = adviceService
         let model = adaptiveModel
 
+        // t = 0 baseline sample
+        let t0 = await Task.detached(priority: .background) { () -> (BatterySnapshot, [RawProcessSample]) in
+            (batterySvc.readSnapshot(), scanner.captureUserProcessSamples())
+        }.value
+
+        // Thread sleeps 2 seconds (0% CPU) so CPU delta aligns with instantaneous Watts.
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled && !isPopoverVisible else { return }
+
+        let runningApps = processScanner.captureRunningApps()
+        let prevMap = Dictionary(uniqueKeysWithValues: t0.1.map { ($0.pid, $0) })
+        let batt0Watts = t0.0.systemWatts
+
         let result = await Task.detached(priority: .background) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], SystemPowerState, LearnedPowerParameters, Bool) in
-            let batt = batterySvc.readSnapshot()
+            let batt1 = batterySvc.readSnapshot()
             let usbSnap = usbSvc.readSnapshot()
-            let samples = scanner.captureUserProcessSamples()
+            let samples1 = scanner.captureUserProcessSamples()
             let sysState = adviceSvc.readSystemState()
 
+            let avgWatts = (batt0Watts > 0.5 && batt1.systemWatts > 0.5)
+                ? 0.5 * (batt0Watts + batt1.systemWatts)
+                : batt1.systemWatts
+
+            // Skip ML updates during active fast charging (charger losses distort battery discharge curves).
+            let isFastCharging = (batt1.state == .charging && batt1.batteryFlowWatts > 4.0)
+            let stateWeight = batt1.isOnBattery ? 1.0 : 0.45
+
             var didObserveModel = false
-            // Only observe when previous sample is recent (<= 120s) to avoid stale post-sleep deltas!
-            if let prevTimestamp = prev.values.first?.timestamp,
-               let currTimestamp = samples.first?.timestamp {
-                let dt = currTimestamp.timeIntervalSince(prevTimestamp)
-                if dt >= 0.5 && dt <= 120.0 && batt.hasBattery && batt.systemWatts >= 1.2 {
-                    let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
-                    let features = PowerFeatureVector(
-                        brightness: sysState.displayBrightness ?? 0.55,
-                        totalCPUPercent: totals.cpuPercent,
-                        totalWakeupsPerSec: totals.wakeupsPerSec,
-                        totalDiskMBPerSec: totals.diskMBPerSec,
-                        bluetoothOn: sysState.bluetoothPowered ?? false,
-                        wifiOn: sysState.wifiPowered ?? true,
-                        lowPowerMode: sysState.lowPowerModeEnabled,
-                        usbAllocatedWatts: usbSnap.totalAllocatedWatts
-                    )
-                    model.observe(features: features, actualWatts: batt.systemWatts)
-                    didObserveModel = true
-                }
+            if !isFastCharging && batt1.hasBattery && avgWatts >= 1.2 && !prevMap.isEmpty {
+                let totals = Self.computeAggregateMetrics(previous: prevMap, current: samples1)
+                let features = PowerFeatureVector(
+                    brightness: sysState.displayBrightness ?? 0.55,
+                    totalCPUPercent: totals.cpuPercent,
+                    totalWakeupsPerSec: totals.wakeupsPerSec,
+                    totalDiskMBPerSec: totals.diskMBPerSec,
+                    bluetoothOn: sysState.bluetoothPowered ?? false,
+                    wifiOn: sysState.wifiPowered ?? true,
+                    lowPowerMode: sysState.lowPowerModeEnabled,
+                    usbAllocatedWatts: usbSnap.totalAllocatedWatts
+                )
+                model.observe(features: features, actualWatts: avgWatts, weightMultiplier: stateWeight)
+                didObserveModel = true
             }
 
             let params = model.currentParameters()
             let scored: [AppEnergyItem]
-            if !prev.isEmpty && batt.isOnBattery {
+            if batt1.isOnBattery {
                 let sleepPIDs = scanner.captureSleepAssertionPIDs()
                 let floorOverride: Double? = params.sampleCount >= 15
                     ? params.estimatedHardwareFloorWatts(
@@ -918,11 +935,11 @@ final class EnergyMonitorStore {
                     )
                     : nil
                 scored = scorer.computeItems(
-                    previousSamples: prev,
-                    currentSamples: samples,
+                    previousSamples: prevMap,
+                    currentSamples: samples1,
                     runningApps: runningApps,
                     sleepAssertionPIDs: sleepPIDs,
-                    battery: batt,
+                    battery: batt1,
                     learnedParams: params,
                     hardwareFloorOverride: floorOverride,
                     frozenIDs: currentFrozen
@@ -931,7 +948,7 @@ final class EnergyMonitorStore {
                 scored = []
             }
 
-            return (batt, usbSnap, samples, scored, sysState, params, didObserveModel)
+            return (batt1, usbSnap, samples1, scored, sysState, params, didObserveModel)
         }.value
 
         let prevBatt = previousBatterySnapshot
@@ -1010,7 +1027,8 @@ final class EnergyMonitorStore {
             if let prevTimestamp = prev.values.first?.timestamp,
                let currTimestamp = samples.first?.timestamp {
                 let dt = currTimestamp.timeIntervalSince(prevTimestamp)
-                if dt >= 0.4 && dt <= 120.0 {
+                // Only observe on tightly aligned short windows (<= 6s) and skip fast charging.
+                if dt >= 0.4 && dt <= 6.0 {
                     let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
                     let vec = PowerFeatureVector(
                         brightness: sysState.displayBrightness ?? 0.55,
@@ -1023,8 +1041,10 @@ final class EnergyMonitorStore {
                         usbAllocatedWatts: usbSnap.totalAllocatedWatts
                     )
                     featureVec = vec
-                    if shouldObserveNow && batterySnap.hasBattery && batterySnap.systemWatts >= 1.2 {
-                        model.observe(features: vec, actualWatts: batterySnap.systemWatts)
+                    let isFastCharging = (batterySnap.state == .charging && batterySnap.batteryFlowWatts > 4.0)
+                    let stateWeight = batterySnap.isOnBattery ? 1.0 : 0.45
+                    if shouldObserveNow && !isFastCharging && batterySnap.hasBattery && batterySnap.systemWatts >= 1.2 {
+                        model.observe(features: vec, actualWatts: batterySnap.systemWatts, weightMultiplier: stateWeight)
                         didObserveModel = true
                     }
                 }

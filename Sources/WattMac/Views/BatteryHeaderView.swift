@@ -68,7 +68,7 @@ struct BatteryHeaderView: View {
                             let secs = max(0, Int(Date().timeIntervalSince(lastUpdate)))
                             Text("Calibration continue active (maj il y a \(secs)s)")
                         } else {
-                            Text("Calibration continue active (toutes les 45s)")
+                            Text("Calibration continue active (fenêtre 2s / 60s)")
                         }
                         if learnedParams.sampleCount >= 5 {
                             Text(String(format: "Erreur moy. ±%.1f W · CPU %.1f W/cœur", learnedParams.emaAbsErrorWatts, learnedParams.wCpuPerCore))
