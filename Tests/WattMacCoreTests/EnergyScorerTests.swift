@@ -429,4 +429,45 @@ struct EnergyScorerTests {
         let estPhoneW = params.estimatedUSBWatts(allocatedWatts: 12.0)
         #expect(abs(estPhoneW - 9.0) < 0.8)
     }
+
+    @Test("Converts Watts accurately into battery %/min and %/h for discharging, charging, and per-app draw")
+    func convertsWattsToPercentPerMinute() {
+        // 70 Wh MacBook Pro draining at 14 W -> 20 %/h -> 0.333 %/min
+        let discharging = BatterySnapshot(
+            hasBattery: true,
+            percentage: 70,
+            state: .battery,
+            systemWatts: 14.0,
+            batteryFlowWatts: -14.0,
+            remainingWh: 49.0,
+            maxWh: 70.0
+        )
+        let totalPPM = try! #require(discharging.systemPercentPerMinute)
+        #expect(abs(totalPPM - (14.0 / 70.0 * 100.0 / 60.0)) < 0.001)
+        #expect(BatterySnapshot.formatPercentPerMinute(totalPPM) == "0.33%/min")
+
+        let flowPPM = try! #require(discharging.batteryFlowPercentPerMinute)
+        #expect(BatterySnapshot.formatPercentPerMinute(flowPPM, signed: true) == "-0.33%/min")
+
+        // App pulling 7 W -> 0.17%/min; tiny app pulling 0.2 W -> <0.01%/min
+        let appPPM = try! #require(discharging.percentPerMinute(forWatts: 7.0))
+        #expect(BatterySnapshot.formatPercentPerMinute(appPPM) == "0.17%/min")
+        let tinyPPM = try! #require(discharging.percentPerMinute(forWatts: 0.2))
+        #expect(BatterySnapshot.formatPercentPerMinute(tinyPPM) == "<0.01%/min")
+
+        // Charging at +35 W on 70 Wh -> +50%/h -> +0.83%/min
+        let charging = BatterySnapshot(
+            hasBattery: true,
+            percentage: 40,
+            state: .charging,
+            systemWatts: 10.0,
+            batteryFlowWatts: 35.0,
+            maxWh: 70.0
+        )
+        let chargePPM = try! #require(charging.batteryFlowPercentPerMinute)
+        #expect(BatterySnapshot.formatPercentPerMinute(chargePPM, signed: true) == "+0.83%/min")
+
+        // Desktop Mac without battery -> nil (graceful fallback)
+        #expect(BatterySnapshot.unavailable.percentPerMinute(forWatts: 15.0) == nil)
+    }
 }

@@ -6,6 +6,7 @@ struct ProcessRowView: View {
     let item: AppEnergyItem
     let icon: NSImage?
     let showKindBadge: Bool
+    let percentPerMinute: Double?
     let gainMinutes: Int?
     let isChecked: Bool
     let isPinned: Bool
@@ -201,13 +202,13 @@ struct ProcessRowView: View {
                 }
             } else {
                 VStack(alignment: .trailing, spacing: 2) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4.5) {
                         Circle()
                             .fill(WattTheme.color(for: item.impactLevel))
-                            .frame(width: 6.5, height: 6.5)
+                            .frame(width: 6, height: 6)
 
-                        Text(item.formattedPercentOfTotal)
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        Text(primaryMetricText)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .foregroundStyle(item.impactLevel == .high ? .primary : .secondary)
@@ -219,7 +220,8 @@ struct ProcessRowView: View {
                         .contentTransition(.numericText())
                         .foregroundStyle(.tertiary)
                 }
-                .frame(minWidth: 50, alignment: .trailing)
+                .frame(minWidth: 68, alignment: .trailing)
+                .help(metricTooltip)
             }
         }
         .padding(.horizontal, 9)
@@ -250,6 +252,21 @@ struct ProcessRowView: View {
                 onTogglePin()
             }
         }
+    }
+
+    private var primaryMetricText: String {
+        if let ppm = percentPerMinute {
+            return BatterySnapshot.formatPercentPerMinute(ppm)
+        }
+        return item.formattedPercentOfTotal
+    }
+
+    private var metricTooltip: String {
+        if let ppm = percentPerMinute {
+            let pph = BatterySnapshot.formatPercentPerHour(ppm * 60.0)
+            return "\(BatterySnapshot.formatPercentPerMinute(ppm)) (≈ \(pph)) · \(item.formattedWatts) · \(item.formattedPercentOfTotal) de la conso totale"
+        }
+        return "\(item.formattedWatts) · \(item.formattedPercentOfTotal) de la conso totale"
     }
 
     @ViewBuilder

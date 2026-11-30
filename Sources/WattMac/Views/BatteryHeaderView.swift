@@ -165,6 +165,21 @@ struct BatteryHeaderView: View {
                                 .help("Évolution de la conso en Watts (points verts = Clean)")
                             }
                         }
+
+                        if let rateSummary = batteryRateSummary {
+                            HStack(spacing: 4) {
+                                Text(rateSummary.primary)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .foregroundStyle(rateSummary.color)
+                                Text("· \(rateSummary.perHour)")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .help(rateSummary.tooltip)
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -324,8 +339,10 @@ struct BatteryHeaderView: View {
     }
 
     private func legendDot(color: Color, label: String, watts: Double) -> some View {
-        let total = max(battery.systemWatts, 0.1)
-        let pct = Int(((watts / total) * 100.0).rounded())
+        let ppmText = battery.percentPerMinute(forWatts: watts).map {
+            let pph = BatterySnapshot.formatPercentPerHour($0 * 60.0)
+            return "\(BatterySnapshot.formatPercentPerMinute($0)) (≈ \(pph))"
+        }
         return HStack(spacing: 3.5) {
             Circle()
                 .fill(color)
@@ -334,13 +351,27 @@ struct BatteryHeaderView: View {
                 .font(.system(size: 9.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-            if pct >= 1 {
-                Text("(\(pct)%)")
-                    .font(.system(size: 9))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-            }
         }
+        .help(ppmText.map { "\(label) : \(String(format: "%.1f W", watts)) · \($0)" } ?? "\(label) : \(String(format: "%.1f W", watts))")
+    }
+
+    private var batteryRateSummary: (primary: String, perHour: String, color: Color, tooltip: String)? {
+        if let flowPPM = battery.batteryFlowPercentPerMinute {
+            let isCharging = flowPPM >= 0
+            let primary = BatterySnapshot.formatPercentPerMinute(flowPPM, signed: true)
+            let pph = BatterySnapshot.formatPercentPerHour(abs(flowPPM) * 60.0)
+            let color: Color = isCharging ? .green : WattTheme.color(for: battery.systemWatts)
+            let tip = isCharging
+                ? "Vitesse de recharge : \(primary) (≈ +\(pph))"
+                : "Rythme de décharge : \(primary) (≈ -\(pph))"
+            return (primary, isCharging ? "+\(pph)" : "-\(pph)", color, tip)
+        }
+        if let sysPPM = battery.systemPercentPerMinute {
+            let primary = "≈ \(BatterySnapshot.formatPercentPerMinute(sysPPM))"
+            let pph = BatterySnapshot.formatPercentPerHour(sysPPM * 60.0)
+            return (primary, pph, .secondary, "Équivalent sur batterie : \(BatterySnapshot.formatPercentPerMinute(sysPPM)) (≈ \(pph))")
+        }
+        return nil
     }
 
     private var statusPill: some View {

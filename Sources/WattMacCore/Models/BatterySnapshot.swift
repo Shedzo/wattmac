@@ -96,6 +96,74 @@ public struct BatterySnapshot: Sendable, Equatable {
         return nil
     }
 
+    /// Full-charge battery capacity in Watt-hours (Wh), used to convert Watts into `%/min` and `%/h`.
+    public var effectiveCapacityWh: Double? {
+        guard hasBattery else { return nil }
+        if let maxCap = maxWh, maxCap > 5.0 {
+            return maxCap
+        }
+        if let rem = remainingWh, rem > 0.5, percentage >= 5 {
+            return rem / (Double(percentage) / 100.0)
+        }
+        if isOnBattery, let mins = timeRemainingMinutes, mins > 0, systemWatts > 0.5, percentage >= 5 {
+            return ((Double(mins) / 60.0) * systemWatts) / (Double(percentage) / 100.0)
+        }
+        return nil
+    }
+
+    /// Converts a power draw in Watts into battery percentage consumed per minute (`%/min`).
+    /// Example: 14 W on a 70 Wh MacBook = 20 %/h = 0.33 %/min.
+    public func percentPerMinute(forWatts watts: Double) -> Double? {
+        guard let capWh = effectiveCapacityWh, capWh > 5.0 else { return nil }
+        return (watts / capWh) * (100.0 / 60.0)
+    }
+
+    /// Converts a power draw in Watts into battery percentage consumed per hour (`%/h`).
+    public func percentPerHour(forWatts watts: Double) -> Double? {
+        guard let capWh = effectiveCapacityWh, capWh > 5.0 else { return nil }
+        return (watts / capWh) * 100.0
+    }
+
+    /// Instantaneous system consumption expressed as battery `%/min` (always >= 0).
+    public var systemPercentPerMinute: Double? {
+        guard systemWatts >= 0.05 else { return nil }
+        return percentPerMinute(forWatts: systemWatts)
+    }
+
+    /// Signed live battery charge/discharge rate in `%/min` (+ when charging, - when draining).
+    public var batteryFlowPercentPerMinute: Double? {
+        if state == .charging && batteryFlowWatts > 0.2 {
+            return percentPerMinute(forWatts: batteryFlowWatts)
+        }
+        if state == .battery && systemWatts > 0.05 {
+            return percentPerMinute(forWatts: systemWatts).map { -$0 }
+        }
+        return nil
+    }
+
+    public static func formatPercentPerMinute(_ rate: Double, signed: Bool = false) -> String {
+        let absRate = abs(rate)
+        let sign = signed ? (rate >= 0 ? "+" : "-") : ""
+        if absRate < 0.0005 {
+            return "0%/min"
+        }
+        if absRate < 0.01 {
+            return "\(sign)<0.01%/min"
+        }
+        if absRate < 1.0 {
+            return String(format: "%@%.2f%%/min", sign, absRate)
+        }
+        return String(format: "%@%.1f%%/min", sign, absRate)
+    }
+
+    public static func formatPercentPerHour(_ rate: Double) -> String {
+        let absRate = abs(rate)
+        if absRate < 0.5 {
+            return "<1%/h"
+        }
+        return String(format: "%.0f%%/h", absRate)
+    }
+
     /// Realistic active-use MacBook hardware floor (display backlight + SoC idle + RAM + Wi-Fi + macOS).
     /// Quitting user apps cannot reduce power below this floor while the screen stays on.
     public var estimatedIdleBaselineWatts: Double {

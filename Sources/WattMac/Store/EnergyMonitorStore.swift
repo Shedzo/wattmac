@@ -330,6 +330,19 @@ final class EnergyMonitorStore {
         return Int((min(selectedEstimatedWatts / battery.systemWatts, 0.90) * 100.0).rounded())
     }
 
+    var selectedPercentPerMinute: Double? {
+        guard selectedEstimatedWatts >= 0.05 else { return nil }
+        return battery.percentPerMinute(forWatts: selectedEstimatedWatts)
+    }
+
+    func percentPerMinute(for item: AppEnergyItem) -> Double? {
+        guard battery.hasBattery else { return nil }
+        if item.estimatedWatts < 0.05 {
+            return battery.effectiveCapacityWh != nil ? 0.0 : nil
+        }
+        return battery.percentPerMinute(forWatts: item.estimatedWatts)
+    }
+
     var selectedProjectedWatts: Double {
         guard battery.systemWatts > 0.1 else { return 0 }
         let floor = min(learnedHardwareFloorWatts, battery.systemWatts)

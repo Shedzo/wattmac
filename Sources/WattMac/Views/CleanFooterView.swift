@@ -9,6 +9,7 @@ struct CleanFooterView: View {
     let totalCleanableCount: Int
     let selectedWatts: Double
     let selectedPercent: Int
+    let selectedPercentPerMinute: Double?
     let gainMinutes: Int?
     let lastCleanResult: CleanResult?
     let onCleanSelected: (TerminationMode) -> Void
@@ -28,7 +29,11 @@ struct CleanFooterView: View {
                         HStack(spacing: 4) {
                             Text("\(selectedCount) sélect.")
                                 .font(.system(size: 11, weight: .semibold))
-                            if selectedPercent >= 1 {
+                            if let ppm = selectedPercentPerMinute, ppm >= 0.005 {
+                                Text("· \(BatterySnapshot.formatPercentPerMinute(-ppm, signed: true))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.green)
+                            } else if selectedPercent >= 1 {
                                 Text("· -\(selectedPercent)%")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(.green)
