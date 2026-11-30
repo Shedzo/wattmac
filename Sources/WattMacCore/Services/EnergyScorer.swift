@@ -63,6 +63,7 @@ public struct EnergyScorer: Sendable {
             }
             .sorted { $0.0.count > $1.0.count }
 
+        let safariApp = allKnownApps.first { $0.bundleIdentifier == "com.apple.Safari" }
         let sampleByPID: [Int32: RawProcessSample] = Dictionary(
             uniqueKeysWithValues: currentSamples.map { ($0.pid, $0) }
         )
@@ -114,7 +115,8 @@ public struct EnergyScorer: Sendable {
                 for: sample,
                 appByPID: appByPID,
                 bundleEntries: bundleEntries,
-                sampleByPID: sampleByPID
+                sampleByPID: sampleByPID,
+                safariApp: safariApp
             ) {
                 if protectedPIDs.contains(ownerApp.pid) {
                     continue
@@ -352,7 +354,8 @@ public struct EnergyScorer: Sendable {
         for sample: RawProcessSample,
         appByPID: [Int32: RunningAppInfo],
         bundleEntries: [(prefix: String, app: RunningAppInfo)],
-        sampleByPID: [Int32: RawProcessSample]
+        sampleByPID: [Int32: RawProcessSample],
+        safariApp: RunningAppInfo?
     ) -> RunningAppInfo? {
         if let app = appByPID[sample.pid] {
             return app
@@ -361,6 +364,16 @@ public struct EnergyScorer: Sendable {
         if let path = sample.executablePath {
             for entry in bundleEntries where path.hasPrefix(entry.prefix) {
                 return entry.app
+            }
+            // Safari runs tab rendering, video decode, and networking inside macOS WebKit XPC services (ppid == 1).
+            // Attribute them to Safari (strictly excluding iOS CoreSimulator runtimes) so Safari's true energy shows accurately.
+            if let safariApp,
+               !path.contains("CoreSimulator"),
+               path.contains("/WebKit.framework/"),
+               (path.contains("com.apple.WebKit.WebContent")
+                || path.contains("com.apple.WebKit.GPU")
+                || path.contains("com.apple.WebKit.Networking")) {
+                return safariApp
             }
         }
 

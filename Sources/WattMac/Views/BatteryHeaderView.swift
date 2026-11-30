@@ -251,7 +251,7 @@ struct BatteryHeaderView: View {
                                     .help(usbTooltip)
                             }
                             Spacer(minLength: 2)
-                            legendDot(color: .secondary.opacity(0.5), label: "Écran/OS", watts: baselineWatts)
+                            legendDot(color: .teal, label: "Écran/OS", watts: baselineWatts)
                         }
                     }
                 }
@@ -359,7 +359,8 @@ struct BatteryHeaderView: View {
         let os: Double
     }
 
-    /// Continuous, zero-pop stacked progress bar: all segments stay mounted and glide together at 60/120 Hz.
+    /// Continuous 100%-filled stacked breakdown bar (macOS Storage style):
+    /// every category — including Écran/OS (teal) — has a distinct saturated fill so the bar always spans 100% smoothly.
     private var stackedBreakdownBar: some View {
         let total = max(appsWatts + backgroundWatts + usbWatts + baselineWatts, 0.1)
         let appsRatio = min(max(appsWatts / total, 0), 1)
@@ -371,38 +372,43 @@ struct BatteryHeaderView: View {
         return GeometryReader { geo in
             let w = geo.size.width
             ZStack(alignment: .leading) {
+                // Full-width colored Écran/OS fill underneath so the bar is always 100% filled edge-to-edge.
                 Capsule()
-                    .fill(Color.secondary.opacity(0.24))
+                    .fill(Color.teal.opacity(0.72).gradient)
 
                 HStack(spacing: 0) {
                     Rectangle()
                         .fill(Color.blue.gradient)
                         .frame(width: max(0, w * ratios.apps))
 
-                    Color.black.opacity(0.22)
-                        .frame(width: (ratios.apps > 0.01 && (ratios.bg > 0.01 || ratios.usb > 0.01 || ratios.os > 0.01)) ? 1 : 0)
+                    Color.black.opacity(0.25)
+                        .frame(width: (ratios.apps > 0.01 && (ratios.bg > 0.01 || ratios.usb > 0.01 || ratios.os > 0.01)) ? 1.5 : 0)
 
                     Rectangle()
                         .fill(Color.orange.gradient)
                         .frame(width: max(0, w * ratios.bg))
 
-                    Color.black.opacity(0.22)
-                        .frame(width: (ratios.bg > 0.01 && (ratios.usb > 0.01 || ratios.os > 0.01)) ? 1 : 0)
+                    Color.black.opacity(0.25)
+                        .frame(width: (ratios.bg > 0.01 && (ratios.usb > 0.01 || ratios.os > 0.01)) ? 1.5 : 0)
 
                     Rectangle()
                         .fill(Color.purple.gradient)
                         .frame(width: max(0, w * ratios.usb))
 
-                    Color.black.opacity(0.22)
-                        .frame(width: (ratios.usb > 0.01 && ratios.os > 0.01) ? 1 : 0)
+                    Color.black.opacity(0.25)
+                        .frame(width: (ratios.usb > 0.01 && ratios.os > 0.01) ? 1.5 : 0)
 
                     Spacer(minLength: 0)
                 }
             }
             .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+            )
             .animation(.smooth(duration: 0.6), value: ratios)
         }
-        .frame(height: 6)
+        .frame(height: 7)
     }
 
     private func legendDot(color: Color, label: String, watts: Double) -> some View {

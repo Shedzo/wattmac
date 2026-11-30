@@ -529,4 +529,67 @@ struct EnergyScorerTests {
         #expect(reloadedSummary.samples.count == summary.samples.count)
         #expect(reloadedSummary.totalPercentDrained == 31)
     }
+
+    @Test("EnergyScorer attributes macOS Safari WebKit tab/GPU energy to Safari while ignoring CoreSimulator")
+    func attributesSafariWebKitEnergyToSafari() {
+        let scorer = EnergyScorer(safetyGuard: SafetyGuard(currentPID: 99999, currentBundleID: "com.wattmac.app"))
+        let t0 = Date(timeIntervalSince1970: 80_000)
+        let t1 = t0.addingTimeInterval(2.0)
+
+        let safariApp = RunningAppInfo(
+            pid: 6511,
+            name: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+            isActive: true,
+            isHidden: false,
+            isRegularApp: true
+        )
+
+        let prev: [Int32: RawProcessSample] = [
+            6511: RawProcessSample(
+                pid: 6511, ppid: 1, uid: 501, name: "Safari",
+                executablePath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+                cpuTimeNs: 1_000_000_000, idleWakeups: 50, diskIOBytes: 0, memoryBytes: 150_000_000, timestamp: t0
+            ),
+            6816: RawProcessSample(
+                pid: 6816, ppid: 1, uid: 501, name: "com.apple.WebKit.WebContent",
+                executablePath: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+                cpuTimeNs: 1_000_000_000, idleWakeups: 100, diskIOBytes: 0, memoryBytes: 500_000_000, timestamp: t0
+            ),
+            11213: RawProcessSample(
+                pid: 11213, ppid: 10247, uid: 501, name: "com.apple.WebKit.WebContent",
+                executablePath: "/private/var/run/CoreSimulator/RuntimeRoot/System/Library/Frameworks/WebKit.framework/com.apple.WebKit.WebContent",
+                cpuTimeNs: 1_000_000_000, idleWakeups: 100, diskIOBytes: 0, memoryBytes: 200_000_000, timestamp: t0
+            )
+        ]
+
+        let curr: [RawProcessSample] = [
+            RawProcessSample(
+                pid: 6511, ppid: 1, uid: 501, name: "Safari",
+                executablePath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+                cpuTimeNs: 1_100_000_000, idleWakeups: 80, diskIOBytes: 0, memoryBytes: 150_000_000, timestamp: t1
+            ),
+            RawProcessSample(
+                pid: 6816, ppid: 1, uid: 501, name: "com.apple.WebKit.WebContent",
+                executablePath: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+                cpuTimeNs: 2_600_000_000, idleWakeups: 900, diskIOBytes: 0, memoryBytes: 500_000_000, timestamp: t1
+            ),
+            RawProcessSample(
+                pid: 11213, ppid: 10247, uid: 501, name: "com.apple.WebKit.WebContent",
+                executablePath: "/private/var/run/CoreSimulator/RuntimeRoot/System/Library/Frameworks/WebKit.framework/com.apple.WebKit.WebContent",
+                cpuTimeNs: 2_600_000_000, idleWakeups: 900, diskIOBytes: 0, memoryBytes: 200_000_000, timestamp: t1
+            )
+        ]
+
+        let batt = BatterySnapshot(hasBattery: true, percentage: 70, state: .battery, systemWatts: 15.0, batteryFlowWatts: -15.0, maxWh: 70.0)
+        let items = scorer.computeItems(previousSamples: prev, currentSamples: curr, runningApps: [safariApp], sleepAssertionPIDs: [], battery: batt)
+
+        let safari = try! #require(items.first { $0.bundleIdentifier == "com.apple.Safari" })
+        #expect(safari.allPIDs.contains(6816) == true)
+        #expect(safari.allPIDs.contains(11213) == false)
+        // 5% (Safari) + 80% (WebContent) = 85% CPU -> real Safari energy (> 2 W)!
+        #expect(safari.cpuPercent > 80.0)
+        #expect(safari.estimatedWatts > 2.0)
+    }
 }
