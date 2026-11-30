@@ -104,24 +104,28 @@ struct ProcessRowView: View {
                     }
                 }
 
-                HStack(spacing: 5) {
+                HStack(spacing: 4.5) {
                     if isFrozen {
-                        Text("En pause · 0% CPU · \(item.formattedMemory)")
+                        Text("En pause · CPU 0% · RAM \(item.formattedMemory)")
                             .foregroundStyle(.cyan.opacity(0.9))
                     } else {
                         Text("CPU \(item.formattedCPU)")
+                            .help("Utilisation processeur actuelle (100% = 1 cœur complet)")
                         Text("·")
-                        Text(item.formattedMemory)
+                        Text("RAM \(item.formattedMemory)")
+                            .help("Mémoire vive (RAM) occupée par l’app et ses sous-processus")
                         if item.wakeupsPerSec >= 80 {
                             Text("·")
-                            Text("\(Int(item.wakeupsPerSec))/s")
+                            Text("\(Int(item.wakeupsPerSec)) réveils/s")
                                 .foregroundStyle(.orange)
+                                .help("Réveils processeur par seconde : empêche la puce d’entrer en micro-veille")
                         }
                         if let mins = gainMinutes, mins >= 2 {
                             Text("·")
                             Text(BatterySnapshot.formatGain(minutes: mins))
                                 .foregroundStyle(.green)
                                 .fontWeight(.medium)
+                                .help("Autonomie estimée gagnée en fermant ou gelant cette app")
                         }
                     }
                 }
