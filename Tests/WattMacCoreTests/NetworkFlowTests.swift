@@ -301,5 +301,165 @@ struct NetworkFlowTests {
         )
         #expect(suspicious.organization == nil)
         #expect(suspicious.verdict == .unusual)
+
+        // 9. Safari streaming YouTube / Twitch / Netflix via CDN PTR -> dedicated streaming labels
+        let yt = EndpointIntelligence.classify(
+            host: "173.194.20.10",
+            port: "443",
+            transport: "UDP",
+            resolvedHostname: "rr3---sn-4gxx-25ge.googlevideo.com",
+            appName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            kind: .application
+        )
+        #expect(yt.organization == "YouTube")
+        #expect(yt.verdict == .expected)
+        #expect(yt.reason == "Streaming YouTube")
+
+        let twitch = EndpointIntelligence.classify(
+            host: "52.223.200.10",
+            port: "443",
+            transport: "TCP",
+            resolvedHostname: "video-edge-c2c440.cdg01.abs.hls.ttvnw.net",
+            appName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            kind: .application
+        )
+        #expect(twitch.organization == "Twitch")
+        #expect(twitch.verdict == .expected)
+        #expect(twitch.reason == "Streaming Twitch")
+    }
+
+    @Test("Groups macOS Safari WebKit.Networking under Safari while ignoring iOS CoreSimulator WebKit")
+    func groupsSafariWebKitUnderSafari() {
+        let detector = OutboundAnomalyDetector(safetyGuard: SafetyGuard(currentPID: 99999, currentBundleID: "com.wattmac.app"))
+        let t0 = Date(timeIntervalSince1970: 50_000)
+        let t1 = t0.addingTimeInterval(2.0)
+
+        let safariApp = RunningAppInfo(
+            pid: 6511,
+            name: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+            isActive: true,
+            isHidden: false,
+            isRegularApp: true
+        )
+
+        let procs = [
+            RawProcessSample(
+                pid: 6517, ppid: 1, uid: 501, name: "com.apple.WebKit.Networking",
+                executablePath: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+                cpuTimeNs: 0, idleWakeups: 0, diskIOBytes: 0, memoryBytes: 90_000_000, timestamp: t1
+            ),
+            RawProcessSample(
+                pid: 11212, ppid: 10247, uid: 501, name: "com.apple.WebKit.Networking",
+                executablePath: "/private/var/run/com.apple.security.cryptexd/mnt/CoreSimulator/RuntimeRoot/System/Library/ExtensionKit/com.apple.WebKit.Networking",
+                cpuTimeNs: 0, idleWakeups: 0, diskIOBytes: 0, memoryBytes: 50_000_000, timestamp: t1
+            )
+        ]
+
+        _ = detector.analyze(
+            networkSamples: [
+                RawNetworkSample(pid: 6517, processName: "com.apple.WebKi", bytesIn: 100_000, bytesOut: 20_000, timestamp: t0),
+                RawNetworkSample(pid: 11212, processName: "com.apple.WebKi", bytesIn: 50_000, bytesOut: 10_000, timestamp: t0)
+            ],
+            processSamples: procs,
+            runningApps: [safariApp],
+            trustedIDs: [],
+            frozenIDs: [],
+            now: t0
+        )
+
+        let res = detector.analyze(
+            networkSamples: [
+                RawNetworkSample(pid: 6517, processName: "com.apple.WebKi", bytesIn: 2_100_000, bytesOut: 120_000, timestamp: t1),
+                RawNetworkSample(pid: 11212, processName: "com.apple.WebKi", bytesIn: 250_000, bytesOut: 20_000, timestamp: t1)
+            ],
+            processSamples: procs,
+            runningApps: [safariApp],
+            trustedIDs: [],
+            frozenIDs: [],
+            now: t1
+        )
+
+        let safariItem = res.snapshot.items.first { $0.bundleIdentifier == "com.apple.Safari" }
+        #expect(safariItem != nil)
+        #expect(safariItem?.allPIDs.contains(6517) == true)
+        #expect(safariItem?.allPIDs.contains(11212) == false)
+        #expect((safariItem?.bytesInPerSec ?? 0) > 900_000)
+    }
+
+    @Test("Parses nettop per-socket IPv4/IPv6 endpoints with byte volumes and filters target PIDs")
+    func parsesNettopSocketEndpoints() {
+        let raw = """
+        ,bytes_in,bytes_out,
+        com.apple.WebKi.6517,2500000,150000,
+        tcp4 10.0.0.2:62162<->142.251.39.106:443,1000000,30000,
+        udp4 10.0.0.2:62163<->142.251.39.106:443,1400000,40000,
+        udp6 fe80::1.55555<->2606:4700:4700::1111.443,80000,12000,
+        tcp4 127.0.0.1:50000<->127.0.0.1:8080,5000,5000,
+        OtherApp.9999,500000,500000,
+        tcp4 10.0.0.2:55000<->160.79.104.10:443,500000,500000,
+        """
+
+        let endpoints = NetworkFlowScanner.parseNettopSocketEndpoints(raw, matchingPIDs: [6517])
+        #expect(endpoints.count == 3)
+        // Highest byte volume sorted first (UDP 1.44 MB > TCP 1.03 MB > IPv6 92 KB)
+        #expect(endpoints.first?.transport == "UDP")
+        #expect(endpoints.first?.remoteHost == "142.251.39.106")
+        #expect(endpoints.first?.bytesIn == 1_400_000)
+
+        let ipv6 = endpoints.first { $0.remoteHost == "2606:4700:4700::1111" }
+        #expect(ipv6?.remotePort == "443")
+        #expect(ipv6?.transport == "UDP")
+        #expect(ipv6?.bytesIn == 80_000)
+    }
+
+    @Test("Parses browser tabs and correlates YouTube/Twitch streams with live remote endpoints")
+    func parsesAndCorrelatesBrowserTabs() {
+        let us = "\u{1F}"
+        let rs = "\u{1E}"
+        let raw = [
+            "1\(us)1\(us)Shedzo/wattmac - GitHub\(us)https://github.com/Shedzo/wattmac",
+            "1\(us)0\(us)Comment marche Apple Silicon - YouTube\(us)https://www.youtube.com/watch?v=abc123",
+            "1\(us)0\(us)Squeezie - Twitch\(us)https://www.twitch.tv/squeezie"
+        ].joined(separator: rs) + rs
+
+        let tabs = BrowserTabInspector.parseTabsOutput(raw)
+        #expect(tabs.count == 3)
+        #expect(tabs[1].siteName == "YouTube")
+        #expect(tabs[1].title == "Comment marche Apple Silicon")
+        #expect(tabs[1].category == .video)
+        #expect(tabs[2].siteName == "Twitch")
+        #expect(tabs[2].title == "Squeezie")
+
+        // Simulate live Twitch video CDN endpoint -> Twitch tab must jump to #1 with live match!
+        let twitchEndpoint = NetworkEndpoint(
+            transport: "TCP",
+            remoteHost: "52.223.200.10",
+            remotePort: "443",
+            state: "ACTIVE",
+            connectionCount: 2,
+            bytesIn: 14_500_000,
+            bytesOut: 120_000,
+            resolvedHostname: "video-edge.cdg01.ttvnw.net",
+            organization: "Twitch",
+            verdict: .expected,
+            verdictReason: "Streaming Twitch"
+        )
+
+        let correlated = BrowserTabInspector.correlate(tabs: tabs, endpoints: [twitchEndpoint])
+        #expect(correlated.first?.siteName == "Twitch")
+        #expect(correlated.first?.isMatchingLiveFlow == true)
+        #expect(correlated.first?.matchHint == "Flux détecté")
+
+        let snap = BrowserTabSnapshot(
+            browserName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            permissionState: .granted,
+            tabs: correlated
+        )
+        #expect(snap.primaryTab?.siteName == "Twitch")
     }
 }

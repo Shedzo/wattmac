@@ -30,5 +30,7 @@
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>WattMac vérifie si le Bluetooth est activé sans appareil connecté pour proposer de le couper.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>WattMac utilise l’automatisation pour basculer le mode sombre et identifier les onglets ouverts (YouTube, Twitch, etc.) dans vos navigateurs lors de l’analyse des flux réseau.</string>
 </dict>
 </plist>

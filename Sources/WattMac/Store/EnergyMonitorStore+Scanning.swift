@@ -317,6 +317,9 @@ extension EnergyMonitorStore {
         }
         if let netSnap = result.9 {
             self.networkSnapshot = netSnap
+            if selectedTab == .network {
+                passiveRefreshAuthorizedBrowserTabs(for: netSnap.items)
+            }
         }
         if outboundAlertsEnabled {
             for alert in result.10 {

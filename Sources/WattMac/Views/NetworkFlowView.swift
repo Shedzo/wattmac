@@ -8,9 +8,12 @@ struct NetworkFlowView: View {
     let frozenIDs: Set<String>
     let expandedItemID: String?
     let endpointsByID: [String: [NetworkEndpoint]]
+    let browserTabsByID: [String: BrowserTabSnapshot]
     let isLoadingEndpoints: Bool
     let iconProvider: (AppNetworkFlowItem) -> NSImage?
     let onToggleInspect: (AppNetworkFlowItem) -> Void
+    let onAuthorizeBrowserTabs: (AppNetworkFlowItem) -> Void
+    let onOpenAutomationSettings: () -> Void
     let onCopyEndpoint: (NetworkEndpoint) -> Void
     let onToggleFreeze: (AppNetworkFlowItem) -> Void
     let onToggleTrust: (AppNetworkFlowItem) -> Void
@@ -43,8 +46,11 @@ struct NetworkFlowView: View {
                                 isFrozen: frozenIDs.contains(item.id),
                                 isExpanded: isExpanded,
                                 endpoints: endpointsByID[item.id] ?? [],
+                                browserTabs: browserTabsByID[item.id],
                                 isLoadingEndpoints: isExpanded && isLoadingEndpoints,
                                 onToggleInspect: { onToggleInspect(item) },
+                                onAuthorizeBrowserTabs: { onAuthorizeBrowserTabs(item) },
+                                onOpenAutomationSettings: onOpenAutomationSettings,
                                 onCopyEndpoint: onCopyEndpoint,
                                 onToggleFreeze: { onToggleFreeze(item) },
                                 onToggleTrust: { onToggleTrust(item) },
@@ -164,14 +170,34 @@ private struct NetworkFlowRowView: View {
     let isFrozen: Bool
     let isExpanded: Bool
     let endpoints: [NetworkEndpoint]
+    let browserTabs: BrowserTabSnapshot?
     let isLoadingEndpoints: Bool
     let onToggleInspect: () -> Void
+    let onAuthorizeBrowserTabs: () -> Void
+    let onOpenAutomationSettings: () -> Void
     let onCopyEndpoint: (NetworkEndpoint) -> Void
     let onToggleFreeze: () -> Void
     let onToggleTrust: () -> Void
     let onQuit: (TerminationMode) -> Void
 
     @State private var isHovering = false
+
+    private var inlineSitePill: (label: String, symbol: String, color: Color, tooltip: String)? {
+        if let tab = browserTabs?.primaryTab {
+            let color = siteAccentColor(siteName: tab.siteName, category: tab.category)
+            let tip = tab.title == tab.siteName ? tab.url : "\(tab.title) (\(tab.domain))"
+            return (tab.siteName, tab.category.symbolName, color, tip)
+        }
+        // Zero-permission fallback: if endpoints already revealed a streaming service (YouTube, Twitch, Netflix...)
+        if let streamEp = endpoints.first(where: { ep in
+            guard let org = ep.organization else { return false }
+            return EndpointIntelligence.streamingServices.contains(org)
+        }), let org = streamEp.organization {
+            let color = siteAccentColor(siteName: org, category: .video)
+            return (org, "play.rectangle.fill", color, streamEp.resolvedHostname ?? streamEp.displayAddress)
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -195,6 +221,21 @@ private struct NetworkFlowRowView: View {
                             badge("Surveillé", color: .orange)
                         } else if item.isTrusted {
                             badge("Approuvé", color: .blue)
+                        }
+
+                        if let site = inlineSitePill {
+                            HStack(spacing: 3) {
+                                Image(systemName: site.symbol)
+                                    .font(.system(size: 8, weight: .semibold))
+                                Text(site.label)
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(site.color)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(site.color.opacity(0.13), in: Capsule())
+                            .help(site.tooltip)
                         }
 
                         if item.processCount > 1 {
@@ -335,104 +376,260 @@ private struct NetworkFlowRowView: View {
     }
 
     private var remoteEndpointsDrawer: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Divider()
-                .padding(.bottom, 2)
+                .padding(.bottom, 1)
 
             if isLoadingEndpoints {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.mini)
-                    Text("Inspection des connexions distantes…")
+                    Text("Inspection des pages et connexions…")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
-            } else if endpoints.isEmpty {
-                Text("Aucune connexion distante active à cet instant.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
             } else {
-                Text("DESTINATIONS DISTANTES (\(endpoints.count))")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.4)
-
-                ForEach(endpoints.prefix(6)) { ep in
-                    let vColor = verdictColor(ep.verdict)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(vColor)
-                                .frame(width: 5.5, height: 5.5)
-
-                            Text(ep.primaryTitle)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            Text(ep.verdict.label)
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(vColor)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(vColor.opacity(0.13), in: Capsule())
-
-                            Spacer(minLength: 4)
-
-                            Text(ep.serviceHint ?? "\(ep.transport) :\(ep.remotePort)")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(.primary.opacity(0.06), in: Capsule())
-
-                            Button {
-                                onCopyEndpoint(ep)
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Copier \(ep.displayAddress)")
-                        }
-
-                        HStack(spacing: 5) {
-                            Text(ep.displayAddress)
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            if ep.connectionCount > 1 {
-                                Text("×\(ep.connectionCount)")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
-                            }
-
-                            if !ep.verdictReason.isEmpty {
-                                Text("· \(ep.verdictReason)")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(ep.verdict == .unusual ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                        .padding(.leading, 10)
-                    }
-                    .padding(.vertical, 2)
-                    .help(ep.resolvedHostname.map { "\($0) (\(ep.displayAddress))" } ?? ep.displayAddress)
+                // 1. Browser Pages Section (Safari, Chrome, Arc, Brave, Edge…)
+                if let browserTabs {
+                    browserPagesSection(browserTabs)
                 }
 
-                if endpoints.count > 6 {
-                    Text("+ \(endpoints.count - 6) autre\(endpoints.count - 6 > 1 ? "s" : "") connexion\(endpoints.count - 6 > 1 ? "s" : "")")
-                        .font(.system(size: 9.5))
+                // 2. Remote Servers & Verdicts Section
+                if endpoints.isEmpty {
+                    Text("Aucune connexion distante active à cet instant.")
+                        .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
+                } else {
+                    Text("DESTINATIONS DISTANTES (\(endpoints.count))")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .tracking(0.4)
+                        .padding(.top, browserTabs != nil ? 3 : 0)
+
+                    ForEach(endpoints.prefix(6)) { ep in
+                        let vColor = verdictColor(ep.verdict)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(vColor)
+                                    .frame(width: 5.5, height: 5.5)
+
+                                Text(ep.primaryTitle)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                Text(ep.verdict.label)
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(vColor)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(vColor.opacity(0.13), in: Capsule())
+
+                                Spacer(minLength: 4)
+
+                                if ep.totalBytes >= 1024 {
+                                    Text(formatEndpointTraffic(ep))
+                                        .font(.system(size: 8.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Text(ep.serviceHint ?? "\(ep.transport) :\(ep.remotePort)")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(.primary.opacity(0.06), in: Capsule())
+
+                                Button {
+                                    onCopyEndpoint(ep)
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Copier \(ep.displayAddress)")
+                            }
+
+                            HStack(spacing: 5) {
+                                Text(ep.displayAddress)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                if ep.connectionCount > 1 {
+                                    Text("×\(ep.connectionCount)")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                }
+
+                                if !ep.verdictReason.isEmpty {
+                                    Text("· \(ep.verdictReason)")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(ep.verdict == .unusual ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .padding(.leading, 10)
+                        }
+                        .padding(.vertical, 2)
+                        .help(ep.resolvedHostname.map { "\($0) (\(ep.displayAddress))" } ?? ep.displayAddress)
+                    }
+
+                    if endpoints.count > 6 {
+                        Text("+ \(endpoints.count - 6) autre\(endpoints.count - 6 > 1 ? "s" : "") connexion\(endpoints.count - 6 > 1 ? "s" : "")")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
         .padding(.leading, 33)
+    }
+
+    @ViewBuilder
+    private func browserPagesSection(_ snap: BrowserTabSnapshot) -> some View {
+        switch snap.permissionState {
+        case .granted:
+            VStack(alignment: .leading, spacing: 3.5) {
+                Text("PAGES OUVERTES (\(snap.tabs.count))")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.4)
+
+                if snap.tabs.isEmpty {
+                    Text("Aucun onglet web détecté.")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(snap.tabs.prefix(4)) { tab in
+                        let accent = siteAccentColor(siteName: tab.siteName, category: tab.category)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.category.symbolName)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                    .frame(width: 12)
+
+                                Text(tab.siteName)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if let hint = tab.matchHint {
+                                    badge(hint, color: tab.category == .video ? accent : .green)
+                                } else if tab.isActive {
+                                    badge("Actif", color: .blue)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                if !tab.domain.isEmpty {
+                                    Text(tab.domain)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            if tab.title.lowercased() != tab.siteName.lowercased() {
+                                Text(tab.title)
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.leading, 17)
+                            }
+                        }
+                        .padding(.vertical, 1.5)
+                        .help("\(tab.title)\n\(tab.url)")
+                    }
+
+                    if snap.tabs.count > 4 {
+                        Text("+ \(snap.tabs.count - 4) autre\(snap.tabs.count - 4 > 1 ? "s" : "") onglet\(snap.tabs.count - 4 > 1 ? "s" : "")")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+
+        case .needsPermission:
+            HStack(spacing: 6) {
+                Image(systemName: "safari")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.blue)
+                Text("Voir quelle page consomme (YouTube, Twitch…)")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Autoriser", action: onAuthorizeBrowserTabs)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+        case .denied:
+            HStack(spacing: 6) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.orange)
+                Text("Accès aux onglets de \(snap.browserName) refusé")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Réglages ↗", action: onOpenAutomationSettings)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4.5)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+        case .unsupported:
+            EmptyView()
+        }
+    }
+
+    private func formatEndpointTraffic(_ ep: NetworkEndpoint) -> String {
+        if ep.bytesIn >= ep.bytesOut {
+            return "↓ \(AppNetworkFlowItem.formatBytes(ep.bytesIn))"
+        }
+        return "↑ \(AppNetworkFlowItem.formatBytes(ep.bytesOut))"
+    }
+
+    private func siteAccentColor(siteName: String, category: BrowserSiteCategory) -> Color {
+        switch siteName {
+        case "YouTube", "Netflix", "YouTube Music":
+            return .red
+        case "Twitch":
+            return .purple
+        case "Spotify", "Kick", "WhatsApp":
+            return .green
+        case "Disney+", "Prime Video", "GitHub":
+            return .blue
+        case "Claude", "Anthropic":
+            return .orange
+        default:
+            switch category {
+            case .video: return .pink
+            case .audio: return .green
+            case .ai: return .purple
+            case .dev: return .blue
+            case .social: return .indigo
+            case .web: return .secondary
+            }
+        }
     }
 
     private func verdictColor(_ verdict: EndpointVerdict) -> Color {

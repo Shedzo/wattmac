@@ -83,6 +83,8 @@ public final class EndpointIntelligence: @unchecked Sendable {
                 remotePort: ep.remotePort,
                 state: ep.state,
                 connectionCount: ep.connectionCount,
+                bytesIn: ep.bytesIn,
+                bytesOut: ep.bytesOut,
                 resolvedHostname: info.hostname,
                 organization: info.organization,
                 verdict: info.verdict,
@@ -90,9 +92,12 @@ public final class EndpointIntelligence: @unchecked Sendable {
             )
         }
         .sorted { lhs, rhs in
-            // Surface unusual endpoints first so anomalies jump out immediately!
+            // Surface unusual endpoints first, then heaviest live traffic volumes!
             if lhs.verdict.sortPriority != rhs.verdict.sortPriority {
                 return lhs.verdict.sortPriority > rhs.verdict.sortPriority
+            }
+            if lhs.totalBytes != rhs.totalBytes {
+                return lhs.totalBytes > rhs.totalBytes
             }
             if lhs.connectionCount != rhs.connectionCount {
                 return lhs.connectionCount > rhs.connectionCount
@@ -150,11 +155,21 @@ public final class EndpointIntelligence: @unchecked Sendable {
             || appLower.contains("brave") || appLower.contains("edge") || appLower.contains("zen")
         if isBrowser {
             if isStandardWebPort || port == "53" {
+                let reason: String
+                if let org = organization {
+                    if Self.streamingServices.contains(org) {
+                        reason = "Streaming \(org)"
+                    } else {
+                        reason = "Navigation (\(org))"
+                    }
+                } else {
+                    reason = "Navigation web"
+                }
                 return Classification(
                     organization: organization ?? shortDomain(from: cleanPTR),
                     hostname: cleanPTR,
                     verdict: .expected,
-                    reason: organization != nil ? "Navigation (\(organization!))" : "Navigation web"
+                    reason: reason
                 )
             }
             if organization == nil {
@@ -256,6 +271,12 @@ public final class EndpointIntelligence: @unchecked Sendable {
         "Cloudflare", "Amazon AWS", "Google Cloud", "Google", "Microsoft Azure", "Fastly", "Akamai"
     ]
 
+    public static let streamingServices: Set<String> = [
+        "YouTube", "Twitch", "Netflix", "Disney+", "Prime Video",
+        "Canal+", "France TV", "Molotov", "Kick", "Vimeo", "TikTok",
+        "Spotify", "Deezer", "SoundCloud"
+    ]
+
     private static func isExpectedAffinity(appLower: String, bundleLower: String, org: String) -> Bool {
         // Anthropic / Claude
         if appLower.contains("claude") || bundleLower.contains("anthropic") {
@@ -297,6 +318,63 @@ public final class EndpointIntelligence: @unchecked Sendable {
     // MARK: - Hostname Suffix -> Organization
 
     private static let domainRules: [(suffix: String, org: String)] = [
+        // Streaming & Media platforms (matched before generic Google/AWS rules)
+        ("googlevideo.com", "YouTube"),
+        ("youtube.com", "YouTube"),
+        ("youtube-nocookie.com", "YouTube"),
+        ("youtu.be", "YouTube"),
+        ("ytimg.com", "YouTube"),
+        ("ggpht.com", "YouTube"),
+        ("twitch.tv", "Twitch"),
+        ("ttvnw.net", "Twitch"),
+        ("jtvnw.net", "Twitch"),
+        ("twitchcdn.net", "Twitch"),
+        ("live-video.net", "Twitch"),
+        ("netflix.com", "Netflix"),
+        ("nflxvideo.net", "Netflix"),
+        ("nflximg.net", "Netflix"),
+        ("nflxso.net", "Netflix"),
+        ("nflxext.com", "Netflix"),
+        ("disneyplus.com", "Disney+"),
+        ("bamgrid.com", "Disney+"),
+        ("dssott.com", "Disney+"),
+        ("primevideo.com", "Prime Video"),
+        ("aiv-cdn.net", "Prime Video"),
+        ("aiv-delivery.net", "Prime Video"),
+        ("canalplus.com", "Canal+"),
+        ("canal-plus.com", "Canal+"),
+        ("francetv.fr", "France TV"),
+        ("ftven.fr", "France TV"),
+        ("molotov.tv", "Molotov"),
+        ("kick.com", "Kick"),
+        ("tiktok.com", "TikTok"),
+        ("tiktokcdn.com", "TikTok"),
+        ("tiktokv.com", "TikTok"),
+        ("byteoversea.com", "TikTok"),
+        ("vimeo.com", "Vimeo"),
+        ("vimeocdn.com", "Vimeo"),
+        ("deezer.com", "Deezer"),
+        ("dzcdn.net", "Deezer"),
+        ("soundcloud.com", "SoundCloud"),
+        ("sndcdn.com", "SoundCloud"),
+        ("instagram.com", "Instagram"),
+        ("cdninstagram.com", "Instagram"),
+        ("x.com", "X (Twitter)"),
+        ("twitter.com", "X (Twitter)"),
+        ("twimg.com", "X (Twitter)"),
+        ("reddit.com", "Reddit"),
+        ("redd.it", "Reddit"),
+        ("redditmedia.com", "Reddit"),
+        ("redditstatic.com", "Reddit"),
+        ("linkedin.com", "LinkedIn"),
+        ("licdn.com", "LinkedIn"),
+        ("wikipedia.org", "Wikipedia"),
+        ("wikimedia.org", "Wikipedia"),
+        ("amazon.fr", "Amazon"),
+        ("amazon.com", "Amazon"),
+        ("media-amazon.com", "Amazon"),
+
+        // AI & Cloud platforms
         ("anthropic.com", "Anthropic"),
         ("claude.ai", "Anthropic"),
         ("openai.com", "OpenAI"),
@@ -305,7 +383,6 @@ public final class EndpointIntelligence: @unchecked Sendable {
         ("google.com", "Google"),
         ("googleapis.com", "Google"),
         ("gstatic.com", "Google"),
-        ("googlevideo.com", "Google"),
         ("googleusercontent.com", "Google Cloud"),
         ("apple.com", "Apple"),
         ("icloud.com", "Apple"),
@@ -458,6 +535,7 @@ public final class EndpointIntelligence: @unchecked Sendable {
         // Amazon AWS / CloudFront
         IPv4Range("3.0.0.0", prefix: 9, org: "Amazon AWS"),
         IPv4Range("18.32.0.0", prefix: 11, org: "Amazon AWS"),
+        IPv4Range("18.64.0.0", prefix: 10, org: "Amazon AWS"),
         IPv4Range("34.192.0.0", prefix: 10, org: "Amazon AWS"),
         IPv4Range("52.0.0.0", prefix: 11, org: "Amazon AWS"),
         IPv4Range("54.64.0.0", prefix: 10, org: "Amazon AWS"),

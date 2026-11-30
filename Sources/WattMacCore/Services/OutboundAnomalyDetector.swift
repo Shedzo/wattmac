@@ -103,6 +103,7 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
                 return (path.hasSuffix("/") ? path : path + "/", app)
             }
             .sorted { $0.0.count > $1.0.count }
+        let safariApp = runningApps.first { $0.bundleIdentifier == "com.apple.Safari" }
         let procByPID: [Int32: RawProcessSample] = Dictionary(
             processSamples.map { ($0.pid, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -132,10 +133,12 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
             let procSample = procByPID[sample.pid]
             let ownerApp = resolveOwningApp(
                 pid: sample.pid,
+                sampleName: sample.processName,
                 procSample: procSample,
                 appByPID: appByPID,
                 bundleEntries: bundleEntries,
-                procByPID: procByPID
+                procByPID: procByPID,
+                safariApp: safariApp
             )
 
             // Compute delta since previous scan (ignoring stale > 120s post-sleep gaps).
@@ -408,10 +411,12 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
 
     private func resolveOwningApp(
         pid: Int32,
+        sampleName: String,
         procSample: RawProcessSample?,
         appByPID: [Int32: RunningAppInfo],
         bundleEntries: [(prefix: String, app: RunningAppInfo)],
-        procByPID: [Int32: RawProcessSample]
+        procByPID: [Int32: RawProcessSample],
+        safariApp: RunningAppInfo?
     ) -> RunningAppInfo? {
         if let app = appByPID[pid] {
             return app
@@ -420,6 +425,17 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
             for entry in bundleEntries where path.hasPrefix(entry.prefix) {
                 return entry.app
             }
+            // Safari's actual network traffic runs inside macOS WebKit XPC services (ppid == 1).
+            // Strictly exclude iOS Simulator runtimes (CoreSimulator).
+            if let safariApp,
+               !path.contains("CoreSimulator"),
+               path.contains("/WebKit.framework/"),
+               (path.contains("com.apple.WebKit.Networking") || path.contains("com.apple.WebKit.WebContent") || path.contains("com.apple.WebKit.GPU")) {
+                return safariApp
+            }
+        } else if let safariApp,
+                  (sampleName == "com.apple.WebKi" || sampleName.hasPrefix("com.apple.WebKit.Networking")) {
+            return safariApp
         }
         var cursor = procSample?.ppid ?? 0
         var visited: Set<Int32> = [pid]

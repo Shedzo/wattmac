@@ -205,8 +205,8 @@ public enum EndpointVerdict: String, Sendable, Equatable {
     }
 }
 
-/// Active remote network destination observed for a process via `lsof -n -P -i` (on demand, zero sudo),
-/// enriched with local reverse DNS, organization identification, and contextual verdict.
+/// Active remote network destination observed for a process (via `nettop -n` / `lsof`, zero sudo),
+/// enriched with local reverse DNS, organization/site identification, byte counters, and contextual verdict.
 public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
     public let id: String
     public let transport: String     // TCP / UDP
@@ -214,6 +214,8 @@ public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
     public let remotePort: String    // e.g. "443"
     public let state: String         // e.g. "ESTABLISHED", "CLOSE_WAIT", ""
     public let connectionCount: Int
+    public let bytesIn: UInt64
+    public let bytesOut: UInt64
     public let resolvedHostname: String?
     public let organization: String?
     public let verdict: EndpointVerdict
@@ -225,6 +227,8 @@ public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
         remotePort: String,
         state: String,
         connectionCount: Int = 1,
+        bytesIn: UInt64 = 0,
+        bytesOut: UInt64 = 0,
         resolvedHostname: String? = nil,
         organization: String? = nil,
         verdict: EndpointVerdict = .cloud,
@@ -236,11 +240,15 @@ public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
         self.remotePort = remotePort
         self.state = state
         self.connectionCount = connectionCount
+        self.bytesIn = bytesIn
+        self.bytesOut = bytesOut
         self.resolvedHostname = resolvedHostname
         self.organization = organization
         self.verdict = verdict
         self.verdictReason = verdictReason
     }
+
+    public var totalBytes: UInt64 { bytesIn &+ bytesOut }
 
     public var primaryTitle: String {
         if let org = organization, !org.isEmpty {

@@ -42,9 +42,10 @@ final class EnergyMonitorStore {
     var searchQuery: String = ""
     var isSearchVisible: Bool = false
 
-    /// Expanded network item ID + lazily loaded remote endpoints (`lsof`).
+    /// Expanded network item ID + lazily loaded remote endpoints (`nettop`/`lsof`) & browser tabs.
     var expandedNetworkItemID: String?
     var inspectedEndpointsByID: [String: [NetworkEndpoint]] = [:]
+    var browserTabsByID: [String: BrowserTabSnapshot] = [:]
     var isLoadingEndpoints: Bool = false
 
     /// Persisted whitelist ("Toujours garder") & temporary unchecked set.
@@ -93,6 +94,7 @@ final class EnergyMonitorStore {
     let vampireDetector = VampireDetector()
     let networkScanner = NetworkFlowScanner()
     let endpointIntelligence = EndpointIntelligence()
+    let browserTabInspector = BrowserTabInspector()
     let outboundDetector = OutboundAnomalyDetector()
     let autoPilotEvaluator = AutoPilotEvaluator(lowBatteryThreshold: 20)
     let notifications = NotificationManager()
@@ -109,6 +111,7 @@ final class EnergyMonitorStore {
     var lastFeatureVector: PowerFeatureVector?
     var lastModelObservationDate: Date = .distantPast
     var lastNetworkScanDate: Date = .distantPast
+    var lastPassiveBrowserTabScanDate: Date = .distantPast
     var isScanInFlight: Bool = false
     var iconCache: [String: NSImage] = [:]
 
