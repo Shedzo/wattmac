@@ -571,10 +571,50 @@ public final class SystemAdviceService: @unchecked Sendable {
         }
     }
 
-    // MARK: - DisplayServices (Apple Silicon native brightness without sudo)
+    // MARK: - DisplayServices & IOBluetooth Cached Symbols (loaded once, zero per-tick dlopen overhead)
 
     private typealias DSGetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias DSSetBrightnessFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias BTGetPowerFn = @convention(c) () -> Int32
+    private typealias BTSetPowerFn = @convention(c) (Int32) -> Void
+
+    private struct CachedPrivateSymbols: @unchecked Sendable {
+        let dsGetBrightness: DSGetBrightnessFn?
+        let dsSetBrightness: DSSetBrightnessFn?
+        let btGetPower: BTGetPowerFn?
+        let btSetPower: BTSetPowerFn?
+
+        static let shared = CachedPrivateSymbols()
+
+        private init() {
+            var dsGet: DSGetBrightnessFn?
+            var dsSet: DSSetBrightnessFn?
+            if let dsHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) {
+                if let sym = dlsym(dsHandle, "DisplayServicesGetBrightness") {
+                    dsGet = unsafeBitCast(sym, to: DSGetBrightnessFn.self)
+                }
+                if let sym = dlsym(dsHandle, "DisplayServicesSetBrightness") {
+                    dsSet = unsafeBitCast(sym, to: DSSetBrightnessFn.self)
+                }
+            }
+
+            var btGet: BTGetPowerFn?
+            var btSet: BTSetPowerFn?
+            if let btHandle = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY) {
+                if let sym = dlsym(btHandle, "IOBluetoothPreferenceGetControllerPowerState") {
+                    btGet = unsafeBitCast(sym, to: BTGetPowerFn.self)
+                }
+                if let sym = dlsym(btHandle, "IOBluetoothPreferenceSetControllerPowerState") {
+                    btSet = unsafeBitCast(sym, to: BTSetPowerFn.self)
+                }
+            }
+
+            self.dsGetBrightness = dsGet
+            self.dsSetBrightness = dsSet
+            self.btGetPower = btGet
+            self.btSetPower = btSet
+        }
+    }
 
     private func builtInDisplayID() -> CGDirectDisplayID {
         var displayCount: UInt32 = 0
@@ -590,12 +630,7 @@ public final class SystemAdviceService: @unchecked Sendable {
     }
 
     private func readDisplayBrightness() -> Float? {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) else {
-            return nil
-        }
-        defer { dlclose(handle) }
-        guard let sym = dlsym(handle, "DisplayServicesGetBrightness") else { return nil }
-        let fn = unsafeBitCast(sym, to: DSGetBrightnessFn.self)
+        guard let fn = CachedPrivateSymbols.shared.dsGetBrightness else { return nil }
         var value: Float = 0
         let status = fn(builtInDisplayID(), &value)
         guard status == 0, value >= 0, value <= 1.0 else { return nil }
@@ -603,31 +638,19 @@ public final class SystemAdviceService: @unchecked Sendable {
     }
 
     private func setDisplayBrightness(_ value: Float) -> Bool {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) else {
-            return false
-        }
-        defer { dlclose(handle) }
-        guard let sym = dlsym(handle, "DisplayServicesSetBrightness") else { return false }
-        let fn = unsafeBitCast(sym, to: DSSetBrightnessFn.self)
+        guard let fn = CachedPrivateSymbols.shared.dsSetBrightness else { return false }
         let clamped = max(0.05, min(1.0, value))
         return fn(builtInDisplayID(), clamped) == 0
     }
 
     // MARK: - IOBluetooth (read + toggle without sudo)
 
-    private typealias BTGetPowerFn = @convention(c) () -> Int32
-    private typealias BTSetPowerFn = @convention(c) (Int32) -> Void
-
     private func readBluetoothState() -> (powered: Bool?, connectedNames: [String]) {
         var powered: Bool? = nil
         if let controller = IOBluetoothHostController.default() {
             powered = (controller.powerState == kBluetoothHCIPowerStateON)
-        } else if let handle = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY) {
-            defer { dlclose(handle) }
-            if let sym = dlsym(handle, "IOBluetoothPreferenceGetControllerPowerState") {
-                let fn = unsafeBitCast(sym, to: BTGetPowerFn.self)
-                powered = (fn() == 1)
-            }
+        } else if let fn = CachedPrivateSymbols.shared.btGetPower {
+            powered = (fn() == 1)
         }
 
         var connectedNames: [String] = []
@@ -640,14 +663,7 @@ public final class SystemAdviceService: @unchecked Sendable {
     }
 
     private func setBluetoothPower(_ enabled: Bool) -> Bool {
-        guard let handle = dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY) else {
-            return false
-        }
-        defer { dlclose(handle) }
-        guard let sym = dlsym(handle, "IOBluetoothPreferenceSetControllerPowerState") else {
-            return false
-        }
-        let fn = unsafeBitCast(sym, to: BTSetPowerFn.self)
+        guard let fn = CachedPrivateSymbols.shared.btSetPower else { return false }
         fn(enabled ? 1 : 0)
         return true
     }
@@ -696,7 +712,11 @@ public final class SystemAdviceService: @unchecked Sendable {
     // MARK: - Dark Mode (System Events AppleScript, zero sudo)
 
     private func readDarkModeEnabled() -> Bool {
-        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        if let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain),
+           let style = global["AppleInterfaceStyle"] as? String {
+            return style == "Dark"
+        }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
     }
 
     private func setDarkMode(_ enabled: Bool) -> Bool {

@@ -6,7 +6,12 @@ struct NetworkFlowView: View {
     let snapshot: NetworkFlowSnapshot
     let searchQuery: String
     let frozenIDs: Set<String>
+    let expandedItemID: String?
+    let endpointsByID: [String: [NetworkEndpoint]]
+    let isLoadingEndpoints: Bool
     let iconProvider: (AppNetworkFlowItem) -> NSImage?
+    let onToggleInspect: (AppNetworkFlowItem) -> Void
+    let onCopyEndpoint: (NetworkEndpoint) -> Void
     let onToggleFreeze: (AppNetworkFlowItem) -> Void
     let onToggleTrust: (AppNetworkFlowItem) -> Void
     let onQuit: (AppNetworkFlowItem, TerminationMode) -> Void
@@ -22,7 +27,6 @@ struct NetworkFlowView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // Compact live throughput summary bar
             throughputCard
 
             if filteredItems.isEmpty {
@@ -32,10 +36,16 @@ struct NetworkFlowView: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(filteredItems) { item in
+                            let isExpanded = expandedItemID == item.id
                             NetworkFlowRowView(
                                 item: item,
                                 icon: iconProvider(item),
                                 isFrozen: frozenIDs.contains(item.id),
+                                isExpanded: isExpanded,
+                                endpoints: endpointsByID[item.id] ?? [],
+                                isLoadingEndpoints: isExpanded && isLoadingEndpoints,
+                                onToggleInspect: { onToggleInspect(item) },
+                                onCopyEndpoint: onCopyEndpoint,
                                 onToggleFreeze: { onToggleFreeze(item) },
                                 onToggleTrust: { onToggleTrust(item) },
                                 onQuit: { mode in onQuit(item, mode) }
@@ -52,7 +62,6 @@ struct NetworkFlowView: View {
 
     private var throughputCard: some View {
         HStack(spacing: 10) {
-            // Outbound (primary focus)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -76,7 +85,6 @@ struct NetworkFlowView: View {
             Divider()
                 .frame(height: 36)
 
-            // Inbound
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -99,7 +107,6 @@ struct NetworkFlowView: View {
 
             Spacer(minLength: 4)
 
-            // Anomaly health pill
             statusBadge
         }
         .padding(.horizontal, 10)
@@ -142,7 +149,7 @@ struct NetworkFlowView: View {
                 .foregroundStyle(.secondary)
             Text("Analyse des flux réseau…")
                 .font(.system(size: 12.5, weight: .semibold))
-            Text("Les débits sortants (↑) et entrants (↓) par application apparaissent dès le premier relevé.")
+            Text("Clique sur une ligne pour inspecter les IPs et ports distants actifs.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -155,6 +162,11 @@ private struct NetworkFlowRowView: View {
     let item: AppNetworkFlowItem
     let icon: NSImage?
     let isFrozen: Bool
+    let isExpanded: Bool
+    let endpoints: [NetworkEndpoint]
+    let isLoadingEndpoints: Bool
+    let onToggleInspect: () -> Void
+    let onCopyEndpoint: (NetworkEndpoint) -> Void
     let onToggleFreeze: () -> Void
     let onToggleTrust: () -> Void
     let onQuit: (TerminationMode) -> Void
@@ -162,119 +174,149 @@ private struct NetworkFlowRowView: View {
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 9) {
-            iconView
-                .frame(width: 24, height: 24)
-                .opacity(isFrozen ? 0.5 : 1.0)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                iconView
+                    .frame(width: 24, height: 24)
+                    .opacity(isFrozen ? 0.5 : 1.0)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(item.displayName)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(item.displayName)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    if isFrozen {
-                        badge("Gelée", color: .cyan)
-                    } else if item.anomalyLevel == .alert {
-                        badge("Anormal", color: .red)
-                    } else if item.anomalyLevel == .watch {
-                        badge("Surveillé", color: .orange)
-                    } else if item.isTrusted {
-                        badge("Approuvé", color: .blue)
+                        if isFrozen {
+                            badge("Gelée", color: .cyan)
+                        } else if item.anomalyLevel == .alert {
+                            badge("Anormal", color: .red)
+                        } else if item.anomalyLevel == .watch {
+                            badge("Surveillé", color: .orange)
+                        } else if item.isTrusted {
+                            badge("Approuvé", color: .blue)
+                        }
+
+                        if item.processCount > 1 {
+                            Text("\(item.processCount)")
+                                .font(.system(size: 9, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(.primary.opacity(0.07), in: Capsule())
+                        }
                     }
 
-                    if item.processCount > 1 {
-                        Text("\(item.processCount)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(.primary.opacity(0.07), in: Capsule())
-                    }
-                }
-
-                if let reason = item.anomalyReason, !isFrozen {
-                    Text(reason)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(item.anomalyLevel == .alert ? .red : .orange)
-                        .lineLimit(1)
-                } else {
-                    Text("Session : ↑ \(item.formattedSessionOut) · ↓ \(item.formattedSessionIn)")
+                    if let reason = item.anomalyReason, !isFrozen {
+                        Text(reason)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(item.anomalyLevel == .alert ? .red : .orange)
+                            .lineLimit(1)
+                    } else {
+                        HStack(spacing: 4) {
+                            Text("Session : ↑ \(item.formattedSessionOut) · ↓ \(item.formattedSessionIn)")
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        onToggleInspect()
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if isHovering && !item.isProtected {
+                    HStack(spacing: 4) {
+                        Button(action: onToggleFreeze) {
+                            Image(systemName: isFrozen ? "play.fill" : "snowflake")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.cyan)
+                                .frame(width: 23, height: 23)
+                                .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isFrozen ? "Reprendre" : "Geler (coupe instantanément l’envoi sans fermer)")
+
+                        Button(action: onToggleTrust) {
+                            Image(systemName: item.isTrusted ? "checkmark.shield.fill" : "checkmark.shield")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(item.isTrusted ? .blue : .secondary)
+                                .frame(width: 23, height: 23)
+                                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.isTrusted ? "Retirer des apps réseau approuvées" : "Approuver (ignorer les alertes d’envoi)")
+
+                        Button {
+                            let force = NSEvent.modifierFlags.contains(.option)
+                            onQuit(force ? .force : .graceful)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.red)
+                                .frame(width: 23, height: 23)
+                                .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fermer (⌥ + clic pour forcer)")
+                    }
+                } else {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("↑ \(item.formattedOutRate)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .foregroundStyle(outboundColor)
+                        Text("↓ \(item.formattedInRate)")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(minWidth: 66, alignment: .trailing)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            onToggleInspect()
+                        }
+                    }
                 }
             }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
 
-            Spacer(minLength: 4)
-
-            if isHovering && !item.isProtected {
-                HStack(spacing: 4) {
-                    Button(action: onToggleFreeze) {
-                        Image(systemName: isFrozen ? "play.fill" : "snowflake")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.cyan)
-                            .frame(width: 23, height: 23)
-                            .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help(isFrozen ? "Reprendre" : "Geler (coupe instantanément l’envoi sans fermer)")
-
-                    Button(action: onToggleTrust) {
-                        Image(systemName: item.isTrusted ? "checkmark.shield.fill" : "checkmark.shield")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(item.isTrusted ? .blue : .secondary)
-                            .frame(width: 23, height: 23)
-                            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help(item.isTrusted ? "Retirer des apps réseau approuvées" : "Approuver (ignorer les alertes d’envoi)")
-
-                    Button {
-                        let force = NSEvent.modifierFlags.contains(.option)
-                        onQuit(force ? .force : .graceful)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.red)
-                            .frame(width: 23, height: 23)
-                            .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Fermer (⌥ + clic pour forcer)")
-                }
-            } else {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("↑ \(item.formattedOutRate)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .foregroundStyle(outboundColor)
-                    Text("↓ \(item.formattedInRate)")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(minWidth: 66, alignment: .trailing)
+            // Expandable Remote Connections Inspector (`lsof -n -P -i`)
+            if isExpanded {
+                remoteEndpointsDrawer
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6.5)
         .background(
             RoundedRectangle(cornerRadius: WattTheme.rowRadius, style: .continuous)
                 .fill(rowBackground)
         )
-        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
                 isHovering = hovering
             }
         }
         .contextMenu {
+            Button(isExpanded ? "Masquer les destinations" : "Inspecter les destinations (IP/Ports)") {
+                onToggleInspect()
+            }
             if !item.isProtected {
+                Divider()
                 Button(isFrozen ? "Reprendre" : "Geler (stopper l’envoi)") {
                     onToggleFreeze()
                 }
@@ -292,6 +334,75 @@ private struct NetworkFlowRowView: View {
         }
     }
 
+    private var remoteEndpointsDrawer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Divider()
+                .padding(.bottom, 2)
+
+            if isLoadingEndpoints {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Inspection des connexions distantes…")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            } else if endpoints.isEmpty {
+                Text("Aucune connexion distante active à cet instant.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            } else {
+                Text("DESTINATIONS DISTANTES (\(endpoints.count))")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.4)
+
+                ForEach(endpoints.prefix(6)) { ep in
+                    HStack(spacing: 6) {
+                        Text(ep.serviceHint ?? ep.transport)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(ep.transport == "UDP" ? .purple : .blue)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background((ep.transport == "UDP" ? Color.purple : Color.blue).opacity(0.12), in: Capsule())
+
+                        Text(ep.displayAddress)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        if ep.connectionCount > 1 {
+                            Text("×\(ep.connectionCount)")
+                                .font(.system(size: 9, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            onCopyEndpoint(ep)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copier \(ep.displayAddress)")
+                    }
+                }
+
+                if endpoints.count > 6 {
+                    Text("+ \(endpoints.count - 6) autre\(endpoints.count - 6 > 1 ? "s" : "") connexion\(endpoints.count - 6 > 1 ? "s" : "")")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(.leading, 33)
+    }
+
     private var outboundColor: Color {
         if item.anomalyLevel == .alert { return .red }
         if item.anomalyLevel == .watch || item.bytesOutPerSec >= 100 * 1024 { return .orange }
@@ -299,8 +410,9 @@ private struct NetworkFlowRowView: View {
     }
 
     private var rowBackground: Color {
-        if item.anomalyLevel == .alert { return Color.red.opacity(isHovering ? 0.12 : 0.07) }
+        if item.anomalyLevel == .alert { return Color.red.opacity(isHovering || isExpanded ? 0.12 : 0.07) }
         if isFrozen { return Color.cyan.opacity(0.05) }
+        if isExpanded { return Color.primary.opacity(0.045) }
         return isHovering ? Color.primary.opacity(0.055) : Color.clear
     }
 

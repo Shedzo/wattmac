@@ -182,3 +182,47 @@ public struct OutboundFlowAlert: Sendable, Equatable {
         self.reason = reason
     }
 }
+
+/// Active remote network destination observed for a process via `lsof -n -P -i` (on demand, zero sudo).
+public struct NetworkEndpoint: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let transport: String     // TCP / UDP
+    public let remoteHost: String    // IP or hostname
+    public let remotePort: String    // e.g. "443"
+    public let state: String         // e.g. "ESTABLISHED", "CLOSE_WAIT", ""
+    public let connectionCount: Int
+
+    public init(
+        transport: String,
+        remoteHost: String,
+        remotePort: String,
+        state: String,
+        connectionCount: Int = 1
+    ) {
+        self.id = "\(transport):\(remoteHost):\(remotePort)"
+        self.transport = transport
+        self.remoteHost = remoteHost
+        self.remotePort = remotePort
+        self.state = state
+        self.connectionCount = connectionCount
+    }
+
+    public var serviceHint: String? {
+        switch remotePort {
+        case "443": return transport == "UDP" ? "QUIC" : "HTTPS"
+        case "80": return "HTTP"
+        case "53": return "DNS"
+        case "22": return "SSH"
+        case "5223", "5228": return "Push"
+        case "993", "587", "465": return "Mail"
+        default: return nil
+        }
+    }
+
+    public var displayAddress: String {
+        if remoteHost.contains(":") {
+            return "[\(remoteHost)]:\(remotePort)"
+        }
+        return "\(remoteHost):\(remotePort)"
+    }
+}

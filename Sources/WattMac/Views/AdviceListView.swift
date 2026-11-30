@@ -110,10 +110,16 @@ struct AdviceListView: View {
                             .controlSize(.small)
                             .frame(minWidth: 52)
                     } else {
-                        Text(item.actionLabel)
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
+                        HStack(spacing: 4) {
+                            if item.kind == .lowPowerMode {
+                                Image(systemName: "touchid")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(item.actionLabel)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
                     }
                 }
                 .buttonStyle(.bordered)

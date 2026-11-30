@@ -118,7 +118,7 @@ struct SessionPresetBarView: View {
                         } label: {
                             Label(
                                 enableLP ? "Mode Éco macOS" : "Couper Mode Éco",
-                                systemImage: "battery.100percent.bolt"
+                                systemImage: "touchid"
                             )
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 7)

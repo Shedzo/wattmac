@@ -27,6 +27,7 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
         var observations: Int = 0
         var sustainedUploadStart: Date?
         var lastAlertedAt: Date?
+        var lastSeenAt: Date = Date()
     }
 
     private let lock = NSLock()
@@ -66,6 +67,14 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
         defer { lock.unlock() }
         previousByPID.removeAll()
         historyByID.removeAll()
+    }
+
+    /// Seeds the raw PID byte counters at t=0 (e.g. before a 2-second aligned background check)
+    /// without mutating per-app histories or resetting sustained-upload timers.
+    public func seedBaseline(networkSamples: [RawNetworkSample]) {
+        lock.lock()
+        defer { lock.unlock() }
+        previousByPID = Dictionary(networkSamples.map { ($0.pid, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     /// Processes a new `nettop` snapshot alongside running apps & process tree samples,
@@ -235,7 +244,8 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
         var watchCount = 0
 
         for bucket in buckets.values {
-            var hist = historyByID[bucket.id] ?? AppHistory()
+            var hist = historyByID[bucket.id] ?? AppHistory(lastSeenAt: now)
+            hist.lastSeenAt = now
             hist.sessionBytesIn &+= bucket.deltaIn
             hist.sessionBytesOut &+= bucket.deltaOut
 
@@ -359,6 +369,12 @@ public final class OutboundAnomalyDetector: @unchecked Sendable {
                     anomalyReason: reason
                 )
             )
+        }
+
+        // Prune stale history entries inactive for > 2 hours so memory stays bounded over weeks of uptime.
+        if historyByID.count > 120 {
+            let cutoff = now.addingTimeInterval(-7_200)
+            historyByID = historyByID.filter { $0.value.lastSeenAt >= cutoff }
         }
 
         // Sort: alerts first, then watch, then highest outbound rate, then highest session outbound volume.

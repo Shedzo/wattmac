@@ -90,17 +90,9 @@ struct PopoverRootView: View {
                 onDismissFollowUp: { store.dismissPresetReport() }
             )
 
-            // Decluttered tabs + on-demand search bar (⌘F)
+            // Sleek pill tab bar (never truncates badges) + on-demand search bar (⌘F)
             VStack(spacing: 6) {
-                Picker("", selection: $store.selectedTab) {
-                    Text("Tout").tag(ProcessFilterTab.all)
-                    Text("Apps").tag(ProcessFilterTab.application)
-                    Text("Fond").tag(ProcessFilterTab.background)
-                    Text(networkTabTitle).tag(ProcessFilterTab.network)
-                    Text(adviceTabTitle).tag(ProcessFilterTab.advice)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                pillTabBar
 
                 if store.selectedTab != .advice {
                     if store.isSearchVisible {
@@ -213,7 +205,12 @@ struct PopoverRootView: View {
                     snapshot: store.networkSnapshot,
                     searchQuery: store.searchQuery,
                     frozenIDs: store.frozenIDs,
+                    expandedItemID: store.expandedNetworkItemID,
+                    endpointsByID: store.inspectedEndpointsByID,
+                    isLoadingEndpoints: store.isLoadingEndpoints,
                     iconProvider: { item in store.icon(forNetworkItem: item) },
+                    onToggleInspect: { item in store.toggleInspectNetworkItem(item) },
+                    onCopyEndpoint: { ep in store.copyEndpointAddress(ep) },
                     onToggleFreeze: { item in store.toggleFreezeNetworkItem(item) },
                     onToggleTrust: { item in store.toggleTrustNetworkItem(item) },
                     onQuit: { item, mode in store.quitNetworkItem(item, mode: mode) }
@@ -279,12 +276,62 @@ struct PopoverRootView: View {
         .frame(width: WattTheme.popoverWidth, height: WattTheme.popoverHeight)
     }
 
-    private var networkTabTitle: String {
-        store.networkSnapshot.alertCount > 0 ? "Flux · \(store.networkSnapshot.alertCount)" : "Flux"
+    private var pillTabBar: some View {
+        HStack(spacing: 3) {
+            tabPill(.all, title: "Tout", badgeCount: 0, badgeColor: .clear)
+            tabPill(.application, title: "Apps", badgeCount: 0, badgeColor: .clear)
+            tabPill(.background, title: "Fond", badgeCount: 0, badgeColor: .clear)
+            tabPill(
+                .network,
+                title: "Flux",
+                badgeCount: store.networkSnapshot.alertCount,
+                badgeColor: .red
+            )
+            tabPill(
+                .advice,
+                title: "Conseils",
+                badgeCount: store.recommendedAdviceCount,
+                badgeColor: .orange
+            )
+        }
+        .padding(3)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private var adviceTabTitle: String {
-        store.recommendedAdviceCount > 0 ? "Conseils · \(store.recommendedAdviceCount)" : "Conseils"
+    private func tabPill(_ tab: ProcessFilterTab, title: String, badgeCount: Int, badgeColor: Color) -> some View {
+        let isSelected = store.selectedTab == tab
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                store.selectedTab = tab
+            }
+            if tab == .network && store.networkSnapshot.items.isEmpty {
+                store.refreshNow()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 9, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(badgeColor, in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? Color.primary.opacity(0.11) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var networkFooterView: some View {

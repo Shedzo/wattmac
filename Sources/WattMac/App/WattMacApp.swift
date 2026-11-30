@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 @MainActor
-final class WattMacAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class WattMacAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private static var sharedDelegate: WattMacAppDelegate?
 
     private var store: EnergyMonitorStore!
@@ -165,6 +165,7 @@ final class WattMacAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             panel.isFloatingPanel = true
             panel.level = .floating
             panel.isMovableByWindowBackground = true
+            panel.delegate = self
             panel.contentViewController = NSHostingController(rootView: PopoverRootView(store: store))
             fallbackWindow = panel
         }
@@ -216,6 +217,14 @@ final class WattMacAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     func popoverDidClose(_ notification: Notification) {
         store.popoverDidClose()
         stopGlobalClickMonitor()
+    }
+
+    // MARK: - NSWindowDelegate (Fallback Floating Window)
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === fallbackWindow {
+            store.popoverDidClose()
+        }
     }
 
     // MARK: - Dismiss on Outside Click
