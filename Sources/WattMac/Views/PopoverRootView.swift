@@ -1,0 +1,335 @@
+import AppKit
+import SwiftUI
+import WattMacCore
+
+struct PopoverRootView: View {
+    @Bindable var store: EnergyMonitorStore
+    @FocusState private var isSearchFieldFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            BatteryHeaderView(
+                battery: store.battery,
+                learnedParams: store.learnedParams,
+                wattHistory: store.wattHistory,
+                appsWatts: store.appsTotalWatts,
+                backgroundWatts: store.backgroundTotalWatts,
+                usbWatts: store.usbTotalWatts,
+                usbDevices: store.usbPower.devices,
+                baselineWatts: store.systemBaselineWatts,
+                frozenCount: store.frozenIDs.count,
+                isRefreshing: store.isRefreshing,
+                showWattsInMenuBar: store.showWattsInMenuBar,
+                vampireAlertsEnabled: store.vampireAlertsEnabled,
+                autoLowBatteryEnabled: store.autoPilotLowBatteryEnabled,
+                autoPlugInPerfEnabled: store.autoPilotPlugInPerfEnabled,
+                launchAtLoginEnabled: store.launchAtLoginEnabled,
+                onRefresh: { store.refreshNow() },
+                onToggleMenuBarWatts: { store.showWattsInMenuBar.toggle() },
+                onToggleVampireAlerts: { store.vampireAlertsEnabled.toggle() },
+                onToggleAutoLowBattery: { store.autoPilotLowBatteryEnabled.toggle() },
+                onToggleAutoPlugInPerf: { store.autoPilotPlugInPerfEnabled.toggle() },
+                onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
+                onResumeAllFrozen: { store.resumeAllFrozen() },
+                onResetCalibration: { store.resetCalibration() },
+                onQuitApp: { NSApplication.shared.terminate(nil) }
+            )
+
+            // 3 quick session presets right under the header
+            SessionPresetBarView(
+                activePreset: store.activePreset,
+                applyingPreset: store.applyingPreset,
+                maxBatterySavingsWatts: store.maxBatteryPresetSavingsWatts,
+                balancedSavingsWatts: store.balancedPresetSavingsWatts,
+                activeReport: store.activePresetReport,
+                cleanableAllCount: store.allCleanableItems.count,
+                cleanableAllWatts: store.allCleanableWatts,
+                cleanableBgCount: store.cleanableBackgroundItems.count,
+                cleanableBgWatts: store.cleanableBackgroundWatts,
+                onSelectPreset: { preset in store.selectPreset(preset) },
+                onToggleLowPower: { enable in store.toggleLowPowerFromPreset(enable) },
+                onCleanBackground: { store.cleanBackgroundFromPreset() },
+                onCleanAll: { store.cleanAllFromPreset() },
+                onDismissFollowUp: { store.dismissPresetReport() }
+            )
+
+            // Decluttered tabs + on-demand search bar (⌘F)
+            VStack(spacing: 6) {
+                Picker("", selection: $store.selectedTab) {
+                    Text("Tout (\(store.totalItemCount))").tag(ProcessFilterTab.all)
+                    Text("Apps (\(store.applicationCount))").tag(ProcessFilterTab.application)
+                    Text("Fond (\(store.backgroundCount))").tag(ProcessFilterTab.background)
+                    Text(adviceTabTitle).tag(ProcessFilterTab.advice)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if store.selectedTab != .advice {
+                    if store.isSearchVisible {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                                TextField("Filtrer une app ou un process…", text: $store.searchQuery)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11.5))
+                                    .focused($isSearchFieldFocused)
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        store.searchQuery = ""
+                                        store.isSearchVisible = false
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4.5)
+                            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    } else {
+                        // Ultra-slim utility micro-row (saves ~22 pt of visual clutter)
+                        HStack(spacing: 7) {
+                            if !store.frozenIDs.isEmpty {
+                                Button {
+                                    store.resumeAllFrozen()
+                                } label: {
+                                    HStack(spacing: 3.5) {
+                                        Image(systemName: "snowflake")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text("\(store.frozenIDs.count) gelée\(store.frozenIDs.count > 1 ? "s" : "") · Reprendre")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(.cyan)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(.cyan.opacity(0.13), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text("Trié par impact")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    store.isSearchVisible = true
+                                    isSearchFieldFocused = true
+                                }
+                            } label: {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .keyboardShortcut("f", modifiers: .command)
+                            .help("Filtrer (⌘F)")
+
+                            Text("·")
+                                .foregroundStyle(.quaternary)
+
+                            Button("Tout") {
+                                store.selectAllCleanableInCurrentTab()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .disabled(store.cleanableItemsInCurrentTab.isEmpty)
+
+                            Text("·")
+                                .foregroundStyle(.quaternary)
+
+                            Button("Aucun") {
+                                store.deselectAllInCurrentTab()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .disabled(store.selectedForCleanItems.isEmpty)
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                }
+            }
+
+            // Content area
+            if store.selectedTab == .advice {
+                AdviceListView(
+                    recommended: store.recommendedAdvice,
+                    optional: store.optionalAdvice,
+                    optimized: store.optimizedAdvice,
+                    applyingIDs: store.applyingAdviceIDs,
+                    onApply: { item in store.applyAdvice(item) },
+                    onUndo: { item in store.undoAdvice(item) }
+                )
+            } else if store.visibleItems.isEmpty {
+                emptyStateView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(store.visibleItems) { item in
+                            ProcessRowView(
+                                item: item,
+                                icon: store.icon(for: item),
+                                showKindBadge: store.selectedTab == .all,
+                                gainMinutes: store.gainMinutes(for: item),
+                                isChecked: store.isCheckedForClean(item),
+                                isPinned: store.isPinned(item),
+                                isFrozen: store.isFrozen(item),
+                                onToggleCheck: { store.toggleChecked(item) },
+                                onTogglePin: { store.togglePin(item) },
+                                onToggleFreeze: { store.toggleFreeze(item) },
+                                onQuit: { mode in store.quitSingle(item, mode: mode) }
+                            )
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.trailing, 12)
+                }
+                .scrollIndicators(.automatic)
+            }
+
+            Divider()
+
+            if store.selectedTab == .advice {
+                adviceFooterView
+            } else {
+                VStack(spacing: 6) {
+                    if let feedback = store.adviceFeedback {
+                        feedbackPill(feedback) {
+                            store.dismissAdviceFeedback()
+                        }
+                    }
+                    CleanFooterView(
+                        currentWatts: store.battery.systemWatts,
+                        projectedWatts: store.selectedProjectedWatts,
+                        selectedCount: store.selectedForCleanItems.count,
+                        totalCleanableCount: store.cleanableItemsInCurrentTab.count,
+                        selectedWatts: store.selectedEstimatedWatts,
+                        selectedPercent: store.selectedPercentOfTotal,
+                        gainMinutes: store.selectedGainMinutes,
+                        lastCleanResult: store.lastCleanResult,
+                        onCleanSelected: { mode in store.cleanSelected(mode: mode) },
+                        onCleanAll: { mode in store.cleanAllUnpinned(mode: mode) },
+                        onDismissBanner: { store.dismissBanner() }
+                    )
+                }
+            }
+        }
+        .padding(13)
+        .frame(width: WattTheme.popoverWidth, height: WattTheme.popoverHeight)
+        .onAppear {
+            store.popoverDidOpen()
+        }
+        .onDisappear {
+            store.popoverDidClose()
+        }
+    }
+
+    private var adviceTabTitle: String {
+        store.recommendedAdviceCount > 0 ? "Conseils · \(store.recommendedAdviceCount)" : "Conseils"
+    }
+
+    private func feedbackPill(_ text: String, onDismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.green)
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var adviceFooterView: some View {
+        VStack(spacing: 8) {
+            if let feedback = store.adviceFeedback {
+                feedbackPill(feedback) {
+                    store.dismissAdviceFeedback()
+                }
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !store.batchApplicableAdvice.isEmpty {
+                        HStack(spacing: 4) {
+                            Text("\(store.batchApplicableAdvice.count) action\(store.batchApplicableAdvice.count > 1 ? "s" : "") rapide\(store.batchApplicableAdvice.count > 1 ? "s" : "")")
+                                .font(.system(size: 11, weight: .semibold))
+                            if let mins = store.batchAdviceGainMinutes {
+                                Text("(\(BatterySnapshot.formatGain(minutes: mins)))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        Text(String(format: "~%.1f W économisables sans mot de passe", store.batchAdviceWatts))
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Conseils rapides")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("Aucune action automatique restante")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    store.applyAllSafeAdvice()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Optimiser (\(store.batchApplicableAdvice.count))")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.batchApplicableAdvice.isEmpty)
+            }
+        }
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 8) {
+            Image(systemName: store.searchQuery.isEmpty ? "leaf.fill" : "magnifyingglass")
+                .font(.system(size: 24))
+                .foregroundStyle(store.searchQuery.isEmpty ? .green.opacity(0.8) : .secondary)
+            Text(store.searchQuery.isEmpty ? "Tout est calme" : "Aucun résultat")
+                .font(.system(size: 13, weight: .semibold))
+            Text(
+                store.searchQuery.isEmpty
+                    ? "Aucune application énergivore détectée dans cet onglet."
+                    : "Essaie un autre terme de recherche."
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+        }
+    }
+}

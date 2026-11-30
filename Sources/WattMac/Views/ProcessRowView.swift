@@ -1,0 +1,272 @@
+import AppKit
+import SwiftUI
+import WattMacCore
+
+struct ProcessRowView: View {
+    let item: AppEnergyItem
+    let icon: NSImage?
+    let showKindBadge: Bool
+    let gainMinutes: Int?
+    let isChecked: Bool
+    let isPinned: Bool
+    let isFrozen: Bool
+    let onToggleCheck: () -> Void
+    let onTogglePin: () -> Void
+    let onToggleFreeze: () -> Void
+    let onQuit: (TerminationMode) -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            // Selection checkbox / pinned lock / frozen snowflake
+            Button {
+                if isFrozen {
+                    onToggleFreeze()
+                } else if isPinned {
+                    onTogglePin()
+                } else {
+                    onToggleCheck()
+                }
+            } label: {
+                if isFrozen {
+                    Image(systemName: "snowflake")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                        .frame(width: 18, height: 18)
+                } else if isPinned {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.blue)
+                        .frame(width: 18, height: 18)
+                } else {
+                    Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(isChecked ? Color.accentColor : Color.secondary.opacity(0.55))
+                        .frame(width: 18, height: 18)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(
+                isFrozen
+                    ? "Gelée (cliquer pour reprendre)"
+                    : (isPinned ? "Épinglée (cliquer pour déverrouiller)" : (isChecked ? "Sera fermée au clean" : "Garder"))
+            )
+
+            // Native app icon or process glyph
+            iconView
+                .frame(width: 26, height: 26)
+                .opacity(isFrozen ? 0.52 : 1.0)
+
+            // Name + badges + metrics subtitle
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 5) {
+                    Text(item.displayName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isFrozen ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if isFrozen {
+                        Text("Gelée")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.cyan.opacity(0.15), in: Capsule())
+                    } else if showKindBadge && item.kind == .background {
+                        Text("Fond")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(.orange.opacity(0.14), in: Capsule())
+                    }
+
+                    if item.processCount > 1 {
+                        Text("\(item.processCount)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(.primary.opacity(0.07), in: Capsule())
+                            .help("\(item.processCount) processus regroupés")
+                    }
+
+                    if item.preventsSleep && !isFrozen {
+                        Image(systemName: "moon.zzz.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.orange)
+                            .help("Empêche la mise en veille du Mac")
+                    }
+                }
+
+                HStack(spacing: 5) {
+                    if isFrozen {
+                        Text("En pause · 0% CPU · \(item.formattedMemory)")
+                            .foregroundStyle(.cyan.opacity(0.9))
+                    } else {
+                        Text("CPU \(item.formattedCPU)")
+                        Text("·")
+                        Text(item.formattedMemory)
+                        if item.wakeupsPerSec >= 80 {
+                            Text("·")
+                            Text("\(Int(item.wakeupsPerSec))/s")
+                                .foregroundStyle(.orange)
+                        }
+                        if let mins = gainMinutes, mins >= 2 {
+                            Text("·")
+                            Text(BatterySnapshot.formatGain(minutes: mins))
+                                .foregroundStyle(.green)
+                                .fontWeight(.medium)
+                        }
+                    }
+                }
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            // Right side: Resume button when frozen, OR hover toolbar (Freeze / Pin / Quit), OR % + Watts
+            if isFrozen {
+                HStack(spacing: 4) {
+                    Button(action: onToggleFreeze) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 8.5))
+                            Text("Reprendre")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(.cyan.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Réveiller l’application exactement où tu l’avais laissée")
+
+                    if isHovering {
+                        Button {
+                            let force = NSEvent.modifierFlags.contains(.option)
+                            onQuit(force ? .force : .graceful)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.red)
+                                .frame(width: 22, height: 22)
+                                .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fermer")
+                    }
+                }
+            } else if isHovering {
+                HStack(spacing: 4) {
+                    Button(action: onToggleFreeze) {
+                        Image(systemName: "snowflake")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.cyan)
+                            .frame(width: 23, height: 23)
+                            .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Geler (0% CPU sans fermer ni perdre tes onglets)")
+
+                    Button(action: onTogglePin) {
+                        Image(systemName: isPinned ? "pin.slash.fill" : "pin")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(isPinned ? .blue : .secondary)
+                            .frame(width: 23, height: 23)
+                            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help(isPinned ? "Retirer de la liste protégée" : "Toujours garder")
+
+                    Button {
+                        let force = NSEvent.modifierFlags.contains(.option)
+                        onQuit(force ? .force : .graceful)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .frame(width: 23, height: 23)
+                            .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Fermer (⌥ + clic pour forcer)")
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(WattTheme.color(for: item.impactLevel))
+                            .frame(width: 6.5, height: 6.5)
+
+                        Text(item.formattedPercentOfTotal)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .foregroundStyle(item.impactLevel == .high ? .primary : .secondary)
+                    }
+
+                    Text(item.formattedWatts)
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(minWidth: 50, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .background(
+            RoundedRectangle(cornerRadius: WattTheme.rowRadius, style: .continuous)
+                .fill(isFrozen ? Color.cyan.opacity(0.05) : (isHovering ? Color.primary.opacity(0.055) : Color.clear))
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+        .contextMenu {
+            Button(isFrozen ? "Reprendre (Réveiller)" : "Geler (0% CPU sans fermer)") {
+                onToggleFreeze()
+            }
+            Divider()
+            Button("Fermer proprement") {
+                onQuit(.graceful)
+            }
+            Button("Forcer à quitter", role: .destructive) {
+                onQuit(.force)
+            }
+            Divider()
+            Button(isPinned ? "Retirer de « Toujours garder »" : "Toujours garder (Whitelist)") {
+                onTogglePin()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var iconView: some View {
+        if let icon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(item.kind == .background ? Color.orange.opacity(0.12) : Color.primary.opacity(0.07))
+                Image(systemName: item.kind == .application ? "app.fill" : "gearshape.2.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(item.kind == .background ? .orange : .secondary)
+            }
+        }
+    }
+}
