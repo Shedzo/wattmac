@@ -7,10 +7,44 @@ struct PopoverRootView: View {
     @FocusState private var isSearchFieldFocused: Bool
 
     var body: some View {
+        Group {
+            if store.showPermissionsSheet, let permSnap = store.permissionsSnapshot {
+                PermissionsCheckView(
+                    snapshot: permSnap,
+                    onRefresh: {
+                        Task { await store.refreshPermissions(autoPresentIfNeeded: false) }
+                    },
+                    onCopyCommand: { store.copyQuarantineCommand() },
+                    onOpenTerminal: { store.permissionsService.openTerminalApp() },
+                    onRequestNotifications: { store.requestNotificationsPermission() },
+                    onOpenNotificationsSettings: { store.permissionsService.openNotificationsSettings() },
+                    onRequestBluetooth: { store.requestBluetoothPermission() },
+                    onOpenBluetoothSettings: { store.permissionsService.openBluetoothSettings() },
+                    onRequestAutomation: { store.requestAutomationPermission() },
+                    onOpenAutomationSettings: { store.permissionsService.openAutomationSettings() },
+                    onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
+                    onContinue: { store.dismissPermissionsSheet() }
+                )
+            } else {
+                mainContentView
+            }
+        }
+        .onAppear {
+            store.popoverDidOpen()
+            Task { await store.refreshPermissions(autoPresentIfNeeded: false) }
+        }
+        .onDisappear {
+            store.popoverDidClose()
+        }
+    }
+
+    private var mainContentView: some View {
         VStack(spacing: 10) {
             BatteryHeaderView(
                 battery: store.battery,
                 learnedParams: store.learnedParams,
+                lastCalibrationUpdate: store.lastCalibrationUpdateDate,
+                hasMissingPermissions: store.permissionsSnapshot?.hasMissingRequiredSetup ?? false,
                 wattHistory: store.wattHistory,
                 appsWatts: store.appsTotalWatts,
                 backgroundWatts: store.backgroundTotalWatts,
@@ -30,6 +64,7 @@ struct PopoverRootView: View {
                 onToggleAutoLowBattery: { store.autoPilotLowBatteryEnabled.toggle() },
                 onToggleAutoPlugInPerf: { store.autoPilotPlugInPerfEnabled.toggle() },
                 onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
+                onOpenPermissions: { store.openPermissionsSheet() },
                 onResumeAllFrozen: { store.resumeAllFrozen() },
                 onResetCalibration: { store.resetCalibration() },
                 onQuitApp: { NSApplication.shared.terminate(nil) }
@@ -227,12 +262,6 @@ struct PopoverRootView: View {
         }
         .padding(13)
         .frame(width: WattTheme.popoverWidth, height: WattTheme.popoverHeight)
-        .onAppear {
-            store.popoverDidOpen()
-        }
-        .onDisappear {
-            store.popoverDidClose()
-        }
     }
 
     private var adviceTabTitle: String {

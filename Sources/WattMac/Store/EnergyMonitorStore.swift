@@ -53,6 +53,9 @@ final class EnergyMonitorStore {
     var isRefreshing: Bool = false
     var isPopoverVisible: Bool = false
     var launchAtLoginEnabled: Bool = false
+    var permissionsSnapshot: PermissionsSnapshot?
+    var showPermissionsSheet: Bool = false
+    var lastCalibrationUpdateDate: Date?
 
     var showWattsInMenuBar: Bool {
         didSet { UserDefaults.standard.set(showWattsInMenuBar, forKey: "wattmac.menubar.showWatts") }
@@ -80,7 +83,9 @@ final class EnergyMonitorStore {
     private let vampireDetector = VampireDetector()
     private let autoPilotEvaluator = AutoPilotEvaluator(lowBatteryThreshold: 20)
     let notifications = NotificationManager()
+    let permissionsService = PermissionsService()
 
+    private var wakeObserver: NSObjectProtocol?
     private var previousSamples: [Int32: RawProcessSample] = [:]
     private var previousBatterySnapshot: BatterySnapshot?
     private var lastSystemState: SystemPowerState = SystemPowerState()
@@ -112,7 +117,81 @@ final class EnergyMonitorStore {
         }
 
         setupNotifications()
+        setupSleepWakeObserver()
         startBackgroundMonitor()
+        Task {
+            await refreshPermissions(autoPresentIfNeeded: true)
+        }
+    }
+
+    private func setupSleepWakeObserver() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // Clear stale pre-sleep samples so post-wake calibration never ingests a multi-hour dt,
+                // then restart the background calibration loop cleanly.
+                self.previousSamples.removeAll()
+                self.startBackgroundMonitor()
+                await self.performLightweightBackgroundSample()
+            }
+        }
+    }
+
+    func refreshPermissions(autoPresentIfNeeded: Bool = false) async {
+        let snap = await permissionsService.inspect()
+        self.permissionsSnapshot = snap
+        self.launchAtLoginEnabled = snap.launchAtLoginEnabled
+        if autoPresentIfNeeded {
+            let hasDismissedOnce = UserDefaults.standard.bool(forKey: "wattmac.permissions.dismissed.v1")
+            if snap.hasMissingRequiredSetup && (!hasDismissedOnce || snap.isQuarantined || snap.isTranslocated) {
+                self.showPermissionsSheet = true
+            }
+        }
+    }
+
+    func dismissPermissionsSheet() {
+        UserDefaults.standard.set(true, forKey: "wattmac.permissions.dismissed.v1")
+        showPermissionsSheet = false
+    }
+
+    func openPermissionsSheet() {
+        showPermissionsSheet = true
+        Task {
+            await refreshPermissions(autoPresentIfNeeded: false)
+        }
+    }
+
+    func requestNotificationsPermission() {
+        Task {
+            await permissionsService.requestNotifications()
+            await refreshPermissions(autoPresentIfNeeded: false)
+        }
+    }
+
+    func requestBluetoothPermission() {
+        permissionsService.requestBluetooth { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.refreshPermissions(autoPresentIfNeeded: false)
+            }
+        }
+    }
+
+    func requestAutomationPermission() {
+        permissionsService.requestAutomation()
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            await refreshPermissions(autoPresentIfNeeded: false)
+        }
+    }
+
+    func copyQuarantineCommand() {
+        guard let cmd = permissionsSnapshot?.quarantineCommand else { return }
+        permissionsService.copyQuarantineCommand(cmd)
+        Haptics.tick()
     }
 
     private func setupNotifications() {
@@ -129,6 +208,10 @@ final class EnergyMonitorStore {
     }
 
     func prepareForTermination() {
+        if let obs = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            wakeObserver = nil
+        }
         cleaner.resumeAllFrozen()
         frozenIDs.removeAll()
         adaptiveModel.flushToDisk()
@@ -795,25 +878,32 @@ final class EnergyMonitorStore {
         let adviceSvc = adviceService
         let model = adaptiveModel
 
-        let result = await Task.detached(priority: .background) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], SystemPowerState, LearnedPowerParameters) in
+        let result = await Task.detached(priority: .background) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], SystemPowerState, LearnedPowerParameters, Bool) in
             let batt = batterySvc.readSnapshot()
             let usbSnap = usbSvc.readSnapshot()
             let samples = scanner.captureUserProcessSamples()
             let sysState = adviceSvc.readSystemState()
 
-            if !prev.isEmpty && batt.hasBattery && batt.systemWatts >= 1.2 {
-                let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
-                let features = PowerFeatureVector(
-                    brightness: sysState.displayBrightness ?? 0.55,
-                    totalCPUPercent: totals.cpuPercent,
-                    totalWakeupsPerSec: totals.wakeupsPerSec,
-                    totalDiskMBPerSec: totals.diskMBPerSec,
-                    bluetoothOn: sysState.bluetoothPowered ?? false,
-                    wifiOn: sysState.wifiPowered ?? true,
-                    lowPowerMode: sysState.lowPowerModeEnabled,
-                    usbAllocatedWatts: usbSnap.totalAllocatedWatts
-                )
-                model.observe(features: features, actualWatts: batt.systemWatts)
+            var didObserveModel = false
+            // Only observe when previous sample is recent (<= 120s) to avoid stale post-sleep deltas!
+            if let prevTimestamp = prev.values.first?.timestamp,
+               let currTimestamp = samples.first?.timestamp {
+                let dt = currTimestamp.timeIntervalSince(prevTimestamp)
+                if dt >= 0.5 && dt <= 120.0 && batt.hasBattery && batt.systemWatts >= 1.2 {
+                    let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
+                    let features = PowerFeatureVector(
+                        brightness: sysState.displayBrightness ?? 0.55,
+                        totalCPUPercent: totals.cpuPercent,
+                        totalWakeupsPerSec: totals.wakeupsPerSec,
+                        totalDiskMBPerSec: totals.diskMBPerSec,
+                        bluetoothOn: sysState.bluetoothPowered ?? false,
+                        wifiOn: sysState.wifiPowered ?? true,
+                        lowPowerMode: sysState.lowPowerModeEnabled,
+                        usbAllocatedWatts: usbSnap.totalAllocatedWatts
+                    )
+                    model.observe(features: features, actualWatts: batt.systemWatts)
+                    didObserveModel = true
+                }
             }
 
             let params = model.currentParameters()
@@ -841,7 +931,7 @@ final class EnergyMonitorStore {
                 scored = []
             }
 
-            return (batt, usbSnap, samples, scored, sysState, params)
+            return (batt, usbSnap, samples, scored, sysState, params, didObserveModel)
         }.value
 
         let prevBatt = previousBatterySnapshot
@@ -854,6 +944,10 @@ final class EnergyMonitorStore {
         }
         self.lastSystemState = result.4
         self.learnedParams = result.5
+        if result.6 {
+            self.lastCalibrationUpdateDate = Date()
+            self.lastModelObservationDate = Date()
+        }
 
         if result.0.systemWatts > 0.1 {
             recordSparklinePoint(watts: result.0.systemWatts, markedClean: false)
@@ -904,7 +998,7 @@ final class EnergyMonitorStore {
             lastModelObservationDate = now
         }
 
-        let result = await Task.detached(priority: .utility) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], [PowerAdviceItem], SystemPowerState, PowerFeatureVector?, LearnedPowerParameters) in
+        let result = await Task.detached(priority: .utility) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], [PowerAdviceItem], SystemPowerState, PowerFeatureVector?, LearnedPowerParameters, Bool) in
             let batterySnap = batterySvc.readSnapshot()
             let usbSnap = usbSvc.readSnapshot()
             let samples = scanner.captureUserProcessSamples()
@@ -912,21 +1006,27 @@ final class EnergyMonitorStore {
             let sysState = adviceSvc.readSystemState()
 
             var featureVec: PowerFeatureVector? = nil
-            if !prev.isEmpty {
-                let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
-                let vec = PowerFeatureVector(
-                    brightness: sysState.displayBrightness ?? 0.55,
-                    totalCPUPercent: totals.cpuPercent,
-                    totalWakeupsPerSec: totals.wakeupsPerSec,
-                    totalDiskMBPerSec: totals.diskMBPerSec,
-                    bluetoothOn: sysState.bluetoothPowered ?? false,
-                    wifiOn: sysState.wifiPowered ?? true,
-                    lowPowerMode: sysState.lowPowerModeEnabled,
-                    usbAllocatedWatts: usbSnap.totalAllocatedWatts
-                )
-                featureVec = vec
-                if shouldObserveNow && batterySnap.hasBattery && batterySnap.systemWatts >= 1.2 {
-                    model.observe(features: vec, actualWatts: batterySnap.systemWatts)
+            var didObserveModel = false
+            if let prevTimestamp = prev.values.first?.timestamp,
+               let currTimestamp = samples.first?.timestamp {
+                let dt = currTimestamp.timeIntervalSince(prevTimestamp)
+                if dt >= 0.4 && dt <= 120.0 {
+                    let totals = Self.computeAggregateMetrics(previous: prev, current: samples)
+                    let vec = PowerFeatureVector(
+                        brightness: sysState.displayBrightness ?? 0.55,
+                        totalCPUPercent: totals.cpuPercent,
+                        totalWakeupsPerSec: totals.wakeupsPerSec,
+                        totalDiskMBPerSec: totals.diskMBPerSec,
+                        bluetoothOn: sysState.bluetoothPowered ?? false,
+                        wifiOn: sysState.wifiPowered ?? true,
+                        lowPowerMode: sysState.lowPowerModeEnabled,
+                        usbAllocatedWatts: usbSnap.totalAllocatedWatts
+                    )
+                    featureVec = vec
+                    if shouldObserveNow && batterySnap.hasBattery && batterySnap.systemWatts >= 1.2 {
+                        model.observe(features: vec, actualWatts: batterySnap.systemWatts)
+                        didObserveModel = true
+                    }
                 }
             }
 
@@ -958,7 +1058,7 @@ final class EnergyMonitorStore {
                 learnedParams: params,
                 usbPower: usbSnap
             )
-            return (batterySnap, usbSnap, samples, scored, advice, sysState, featureVec, params)
+            return (batterySnap, usbSnap, samples, scored, advice, sysState, featureVec, params, didObserveModel)
         }.value
 
         let prevBatt = previousBatterySnapshot
@@ -973,6 +1073,9 @@ final class EnergyMonitorStore {
             self.lastFeatureVector = fv
         }
         self.learnedParams = result.7
+        if result.8 {
+            self.lastCalibrationUpdateDate = Date()
+        }
 
         if result.0.systemWatts > 0.1 {
             recordSparklinePoint(watts: result.0.systemWatts, markedClean: false)

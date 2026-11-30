@@ -32,7 +32,7 @@
 
 > **Prérequis** : macOS 14 (Sonoma) ou plus récent · Apple Silicon (M1/M2/M3/M4) ou Intel (binaire Universal).
 
-1. Télécharge **`WattMac-v1.0.0.zip`** depuis la page [**Releases**](../../releases/latest).
+1. Télécharge **`WattMac-v1.0.1.zip`** depuis la page [**Releases**](../../releases/latest).
 2. Décompresse le zip et glisse **`WattMac.app`** dans `/Applications`.
 3. Au **premier lancement** *(l’app est open-source et signée localement sans certificat Apple Developer payant)*, exécute cette commande dans le Terminal pour lever la quarantaine macOS :
    ```bash

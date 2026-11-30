@@ -30,6 +30,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("UserNotifications")
             ]

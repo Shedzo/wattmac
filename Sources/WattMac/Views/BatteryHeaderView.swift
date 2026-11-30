@@ -4,6 +4,8 @@ import WattMacCore
 struct BatteryHeaderView: View {
     let battery: BatterySnapshot
     let learnedParams: LearnedPowerParameters
+    let lastCalibrationUpdate: Date?
+    let hasMissingPermissions: Bool
     let wattHistory: [WattHistoryPoint]
     let appsWatts: Double
     let backgroundWatts: Double
@@ -23,6 +25,7 @@ struct BatteryHeaderView: View {
     let onToggleAutoLowBattery: () -> Void
     let onToggleAutoPlugInPerf: () -> Void
     let onToggleLaunchAtLogin: () -> Void
+    let onOpenPermissions: () -> Void
     let onResumeAllFrozen: () -> Void
     let onResetCalibration: () -> Void
     let onQuitApp: () -> Void
@@ -58,9 +61,15 @@ struct BatteryHeaderView: View {
                 .help("Actualiser (⌘R)")
 
                 Menu {
-                    Section("Modèle adaptatif (ce Mac)") {
+                    Section("Modèle adaptatif (apprentissage continu)") {
                         Text("\(learnedParams.calibrationLabel) · \(learnedParams.calibrationPercent)%")
                         Text("\(learnedParams.sampleCount) mesures · \(learnedParams.causalEventCount) actions apprises")
+                        if let lastUpdate = lastCalibrationUpdate {
+                            let secs = max(0, Int(Date().timeIntervalSince(lastUpdate)))
+                            Text("Calibration continue active (maj il y a \(secs)s)")
+                        } else {
+                            Text("Calibration continue active (toutes les 45s)")
+                        }
                         if learnedParams.sampleCount >= 5 {
                             Text(String(format: "Erreur moy. ±%.1f W · CPU %.1f W/cœur", learnedParams.emaAbsErrorWatts, learnedParams.wCpuPerCore))
                         }
@@ -86,6 +95,7 @@ struct BatteryHeaderView: View {
                     Divider()
 
                     Section("App · Raccourci ⌥⌘W") {
+                        Button(hasMissingPermissions ? "Autorisations & Installation… ⚠️" : "Autorisations & Installation…", action: onOpenPermissions)
                         Toggle(isOn: Binding(get: { showWattsInMenuBar }, set: { _ in onToggleMenuBarWatts() })) {
                             Text("Afficher les Watts dans la barre")
                         }
@@ -102,9 +112,17 @@ struct BatteryHeaderView: View {
 
                     Button("Quitter WattMac", role: .destructive, action: onQuitApp)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        if hasMissingPermissions {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 5, height: 5)
+                                .offset(x: 2, y: -1)
+                        }
+                    }
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
