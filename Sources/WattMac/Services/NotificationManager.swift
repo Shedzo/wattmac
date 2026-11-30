@@ -19,13 +19,16 @@ enum Haptics {
 @MainActor
 final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let vampireCategoryID = "WATTMAC_VAMPIRE"
+    static let outboundCategoryID = "WATTMAC_OUTBOUND"
     static let actionFreeze = "WATTMAC_ACTION_FREEZE"
     static let actionQuit = "WATTMAC_ACTION_QUIT"
     static let actionIgnore = "WATTMAC_ACTION_IGNORE"
+    static let actionTrustNetwork = "WATTMAC_ACTION_TRUST_NET"
 
     var onFreezeItem: ((String) -> Void)?
     var onQuitItem: ((String) -> Void)?
     var onIgnoreItem: ((String) -> Void)?
+    var onTrustNetworkItem: ((String) -> Void)?
 
     private var isAvailable: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
@@ -52,14 +55,43 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             options: []
         )
 
-        let category = UNNotificationCategory(
+        let trustAction = UNNotificationAction(
+            identifier: Self.actionTrustNetwork,
+            title: "Approuver",
+            options: []
+        )
+
+        let vampireCategory = UNNotificationCategory(
             identifier: Self.vampireCategoryID,
             actions: [freezeAction, quitAction, ignoreAction],
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([category])
+        let outboundCategory = UNNotificationCategory(
+            identifier: Self.outboundCategoryID,
+            actions: [freezeAction, quitAction, trustAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([vampireCategory, outboundCategory])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func postOutboundFlowAlert(_ alert: OutboundFlowAlert) {
+        guard isAvailable else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Flux sortant anormal : \(alert.displayName)"
+        content.body = "\(alert.reason) · Session ↑ \(AppNetworkFlowItem.formatBytes(alert.sessionBytesOut))."
+        content.sound = .default
+        content.categoryIdentifier = Self.outboundCategoryID
+        content.userInfo = ["itemID": alert.itemID]
+
+        let request = UNNotificationRequest(
+            identifier: "outbound.\(alert.itemID)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
     func postVampireAlert(_ alert: VampireAlert) {
@@ -122,6 +154,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 self.onQuitItem?(itemID)
             case Self.actionIgnore:
                 self.onIgnoreItem?(itemID)
+            case Self.actionTrustNetwork:
+                self.onTrustNetworkItem?(itemID)
             default:
                 break
             }

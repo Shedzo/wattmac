@@ -16,12 +16,14 @@ struct BatteryHeaderView: View {
     let isRefreshing: Bool
     let showWattsInMenuBar: Bool
     let vampireAlertsEnabled: Bool
+    let outboundAlertsEnabled: Bool
     let autoLowBatteryEnabled: Bool
     let autoPlugInPerfEnabled: Bool
     let launchAtLoginEnabled: Bool
     let onRefresh: () -> Void
     let onToggleMenuBarWatts: () -> Void
     let onToggleVampireAlerts: () -> Void
+    let onToggleOutboundAlerts: () -> Void
     let onToggleAutoLowBattery: () -> Void
     let onToggleAutoPlugInPerf: () -> Void
     let onToggleLaunchAtLogin: () -> Void
@@ -83,6 +85,9 @@ struct BatteryHeaderView: View {
                     Section("Automatisation") {
                         Toggle(isOn: Binding(get: { vampireAlertsEnabled }, set: { _ in onToggleVampireAlerts() })) {
                             Text("Alertes « Vampire » (conso élevée)")
+                        }
+                        Toggle(isOn: Binding(get: { outboundAlertsEnabled }, set: { _ in onToggleOutboundAlerts() })) {
+                            Text("Alertes flux sortants anormaux")
                         }
                         Toggle(isOn: Binding(get: { autoLowBatteryEnabled }, set: { _ in onToggleAutoLowBattery() })) {
                             Text("Auto-Éco sous 20% de batterie")

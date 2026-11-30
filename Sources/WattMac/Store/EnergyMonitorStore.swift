@@ -7,6 +7,7 @@ enum ProcessFilterTab: String, CaseIterable, Identifiable {
     case all
     case application
     case background
+    case network
     case advice
 
     var id: String { rawValue }
@@ -30,11 +31,13 @@ final class EnergyMonitorStore {
 
     var battery: BatterySnapshot = .unavailable
     var usbPower: USBPowerSnapshot = .empty
+    var networkSnapshot: NetworkFlowSnapshot = .empty
     var items: [AppEnergyItem] = []
     var adviceItems: [PowerAdviceItem] = []
     var learnedParams: LearnedPowerParameters = .physicalDefaults
     var wattHistory: [WattHistoryPoint] = []
     var frozenIDs: Set<String> = []
+    var trustedNetworkIDs: Set<String> = []
     var applyingAdviceIDs: Set<String> = []
     var selectedTab: ProcessFilterTab = .all
     var searchQuery: String = ""
@@ -63,6 +66,9 @@ final class EnergyMonitorStore {
     var vampireAlertsEnabled: Bool {
         didSet { UserDefaults.standard.set(vampireAlertsEnabled, forKey: "wattmac.vampire.enabled") }
     }
+    var outboundAlertsEnabled: Bool {
+        didSet { UserDefaults.standard.set(outboundAlertsEnabled, forKey: "wattmac.outbound.enabled") }
+    }
     var autoPilotLowBatteryEnabled: Bool {
         didSet { UserDefaults.standard.set(autoPilotLowBatteryEnabled, forKey: "wattmac.autopilot.lowBatt") }
     }
@@ -78,9 +84,12 @@ final class EnergyMonitorStore {
     private let scorer = EnergyScorer()
     private let cleaner = ProcessCleaner()
     private let whitelistStore = WhitelistStore()
+    private let networkTrustStore = WhitelistStore(storageKey: "wattmac.network.trusted.v1")
     private let adviceService = SystemAdviceService()
     private let adaptiveModel = AdaptivePowerModel()
     private let vampireDetector = VampireDetector()
+    private let networkScanner = NetworkFlowScanner()
+    private let outboundDetector = OutboundAnomalyDetector()
     private let autoPilotEvaluator = AutoPilotEvaluator(lowBatteryThreshold: 20)
     let notifications = NotificationManager()
     let permissionsService = PermissionsService()
@@ -102,10 +111,12 @@ final class EnergyMonitorStore {
         let ud = UserDefaults.standard
         self.showWattsInMenuBar = ud.object(forKey: "wattmac.menubar.showWatts") == nil ? true : ud.bool(forKey: "wattmac.menubar.showWatts")
         self.vampireAlertsEnabled = ud.object(forKey: "wattmac.vampire.enabled") == nil ? true : ud.bool(forKey: "wattmac.vampire.enabled")
+        self.outboundAlertsEnabled = ud.object(forKey: "wattmac.outbound.enabled") == nil ? true : ud.bool(forKey: "wattmac.outbound.enabled")
         self.autoPilotLowBatteryEnabled = ud.object(forKey: "wattmac.autopilot.lowBatt") == nil ? true : ud.bool(forKey: "wattmac.autopilot.lowBatt")
         self.autoPilotPlugInPerfEnabled = ud.object(forKey: "wattmac.autopilot.plugIn") == nil ? true : ud.bool(forKey: "wattmac.autopilot.plugIn")
 
         self.pinnedIDs = whitelistStore.load()
+        self.trustedNetworkIDs = networkTrustStore.load()
         self.learnedParams = adaptiveModel.currentParameters()
         self.launchAtLoginEnabled = LoginItemManager.isEnabled
 
@@ -204,6 +215,9 @@ final class EnergyMonitorStore {
         notifications.onIgnoreItem = { [weak self] itemID in
             self?.vampireDetector.suppress(itemID: itemID)
         }
+        notifications.onTrustNetworkItem = { [weak self] itemID in
+            self?.trustNetworkItemByID(itemID)
+        }
         notifications.configure()
     }
 
@@ -246,7 +260,7 @@ final class EnergyMonitorStore {
     var visibleItems: [AppEnergyItem] {
         let tabItems: [AppEnergyItem]
         switch selectedTab {
-        case .all, .advice:
+        case .all, .advice, .network:
             tabItems = items
         case .application:
             tabItems = items.filter { $0.kind == .application }
@@ -544,13 +558,88 @@ final class EnergyMonitorStore {
     func freezeByID(_ itemID: String) {
         if let item = items.first(where: { $0.id == itemID }), !isFrozen(item) {
             toggleFreeze(item)
+        } else if let netItem = networkSnapshot.items.first(where: { $0.id == itemID }) {
+            toggleFreezeNetworkItem(netItem)
         }
     }
 
     func quitByID(_ itemID: String) {
         if let item = items.first(where: { $0.id == itemID }) {
             quitSingle(item, mode: .graceful)
+        } else if let netItem = networkSnapshot.items.first(where: { $0.id == itemID }) {
+            quitNetworkItem(netItem, mode: .graceful)
         }
+    }
+
+    // MARK: - Network Flow Actions
+
+    func toggleTrustNetworkItem(_ item: AppNetworkFlowItem) {
+        Haptics.tick()
+        trustedNetworkIDs = networkTrustStore.toggle(item.id)
+        let trusted = trustedNetworkIDs.contains(item.id)
+        showAdviceFeedback(trusted ? "\(item.displayName) approuvé pour les envois" : "\(item.displayName) retiré des apps approuvées")
+        refreshNow()
+    }
+
+    func trustNetworkItemByID(_ itemID: String) {
+        trustedNetworkIDs = networkTrustStore.toggle(itemID)
+        refreshNow()
+    }
+
+    func toggleFreezeNetworkItem(_ item: AppNetworkFlowItem) {
+        let energyProxy = AppEnergyItem(
+            id: item.id, displayName: item.displayName, bundleIdentifier: item.bundleIdentifier,
+            bundlePath: item.bundlePath, primaryPID: item.primaryPID, allPIDs: item.allPIDs,
+            kind: item.kind, cpuPercent: 0, wakeupsPerSec: 0, diskBytesPerSec: 0, memoryBytes: 0,
+            energyScore: 0, energyShare: 0, percentOfTotalDraw: 0, estimatedWatts: 0,
+            impactLevel: .low, preventsSleep: false, isFrontmost: item.isFrontmost, isProtected: item.isProtected
+        )
+        toggleFreeze(energyProxy)
+    }
+
+    func quitNetworkItem(_ item: AppNetworkFlowItem, mode: TerminationMode) {
+        let energyProxy = AppEnergyItem(
+            id: item.id, displayName: item.displayName, bundleIdentifier: item.bundleIdentifier,
+            bundlePath: item.bundlePath, primaryPID: item.primaryPID, allPIDs: item.allPIDs,
+            kind: item.kind, cpuPercent: 0, wakeupsPerSec: 0, diskBytesPerSec: 0, memoryBytes: 0,
+            energyScore: 0, energyShare: 0, percentOfTotalDraw: 0, estimatedWatts: 0,
+            impactLevel: .low, preventsSleep: false, isFrontmost: item.isFrontmost, isProtected: item.isProtected
+        )
+        quitSingle(energyProxy, mode: mode)
+    }
+
+    func freezeAllAlertingNetworkItems() {
+        let targets = networkSnapshot.items.filter { $0.anomalyLevel == .alert && !$0.isProtected && !frozenIDs.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        Haptics.success()
+        for item in targets {
+            toggleFreezeNetworkItem(item)
+        }
+    }
+
+    func resetNetworkSession() {
+        Haptics.tick()
+        outboundDetector.resetSession()
+        networkSnapshot = .empty
+        refreshNow()
+    }
+
+    func icon(forNetworkItem item: AppNetworkFlowItem) -> NSImage? {
+        if let cached = iconCache[item.id] {
+            return cached
+        }
+        var image: NSImage?
+        if item.kind == .application || item.bundleIdentifier != nil {
+            if let app = NSRunningApplication(processIdentifier: item.primaryPID), let appIcon = app.icon {
+                image = appIcon
+            } else if let path = item.bundlePath, path.hasSuffix(".app") {
+                image = NSWorkspace.shared.icon(forFile: path)
+            }
+        }
+        if let image {
+            iconCache[item.id] = image
+        }
+        return image
     }
 
     // MARK: - Advice Actions
@@ -872,19 +961,33 @@ final class EnergyMonitorStore {
     /// eliminating temporal attenuation bias at ~0.01% CPU cost.
     private func performLightweightBackgroundSample() async {
         let currentFrozen = frozenIDs
+        let currentTrustedNet = trustedNetworkIDs
+        let watchOutbound = outboundAlertsEnabled
         let batterySvc = batteryService
         let usbSvc = usbService
         let scanner = processScanner
+        let netScanner = networkScanner
+        let netDetector = outboundDetector
         let scorer = scorer
         let adviceSvc = adviceService
         let model = adaptiveModel
 
         // t = 0 baseline sample
         let t0 = await Task.detached(priority: .background) { () -> (BatterySnapshot, [RawProcessSample]) in
-            (batterySvc.readSnapshot(), scanner.captureUserProcessSamples())
+            if watchOutbound {
+                let net0 = netScanner.captureNetworkSamples()
+                _ = netDetector.analyze(
+                    networkSamples: net0,
+                    processSamples: [],
+                    runningApps: [],
+                    trustedIDs: currentTrustedNet,
+                    frozenIDs: currentFrozen
+                )
+            }
+            return (batterySvc.readSnapshot(), scanner.captureUserProcessSamples())
         }.value
 
-        // Thread sleeps 2 seconds (0% CPU) so CPU delta aligns with instantaneous Watts.
+        // Thread sleeps 2 seconds (0% CPU) so CPU & network deltas align with instantaneous Watts.
         try? await Task.sleep(for: .seconds(2))
         guard !Task.isCancelled && !isPopoverVisible else { return }
 
@@ -892,17 +995,31 @@ final class EnergyMonitorStore {
         let prevMap = Dictionary(uniqueKeysWithValues: t0.1.map { ($0.pid, $0) })
         let batt0Watts = t0.0.systemWatts
 
-        let result = await Task.detached(priority: .background) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], SystemPowerState, LearnedPowerParameters, Bool) in
+        let result = await Task.detached(priority: .background) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], SystemPowerState, LearnedPowerParameters, Bool, NetworkFlowSnapshot?, [OutboundFlowAlert]) in
             let batt1 = batterySvc.readSnapshot()
             let usbSnap = usbSvc.readSnapshot()
             let samples1 = scanner.captureUserProcessSamples()
             let sysState = adviceSvc.readSystemState()
 
+            var netSnap: NetworkFlowSnapshot? = nil
+            var netAlerts: [OutboundFlowAlert] = []
+            if watchOutbound {
+                let net1 = netScanner.captureNetworkSamples()
+                let analysis = netDetector.analyze(
+                    networkSamples: net1,
+                    processSamples: samples1,
+                    runningApps: runningApps,
+                    trustedIDs: currentTrustedNet,
+                    frozenIDs: currentFrozen
+                )
+                netSnap = analysis.snapshot
+                netAlerts = analysis.alerts
+            }
+
             let avgWatts = (batt0Watts > 0.5 && batt1.systemWatts > 0.5)
                 ? 0.5 * (batt0Watts + batt1.systemWatts)
                 : batt1.systemWatts
 
-            // Skip ML updates during active fast charging (charger losses distort battery discharge curves).
             let isFastCharging = (batt1.state == .charging && batt1.batteryFlowWatts > 4.0)
             let stateWeight = batt1.isOnBattery ? 1.0 : 0.45
 
@@ -948,7 +1065,7 @@ final class EnergyMonitorStore {
                 scored = []
             }
 
-            return (batt1, usbSnap, samples1, scored, sysState, params, didObserveModel)
+            return (batt1, usbSnap, samples1, scored, sysState, params, didObserveModel, netSnap, netAlerts)
         }.value
 
         let prevBatt = previousBatterySnapshot
@@ -964,6 +1081,14 @@ final class EnergyMonitorStore {
         if result.6 {
             self.lastCalibrationUpdateDate = Date()
             self.lastModelObservationDate = Date()
+        }
+        if let netSnap = result.7 {
+            self.networkSnapshot = netSnap
+        }
+        if outboundAlertsEnabled {
+            for alert in result.8 {
+                notifications.postOutboundFlowAlert(alert)
+            }
         }
 
         if result.0.systemWatts > 0.1 {
@@ -1002,12 +1127,16 @@ final class EnergyMonitorStore {
         let runningApps = processScanner.captureRunningApps()
         let prev = previousSamples
         let currentFrozen = frozenIDs
+        let currentTrustedNet = trustedNetworkIDs
         let batterySvc = batteryService
         let usbSvc = usbService
         let scanner = processScanner
+        let netScanner = networkScanner
+        let netDetector = outboundDetector
         let scorer = scorer
         let adviceSvc = adviceService
         let model = adaptiveModel
+        let scanNet = (selectedTab == .network) || outboundAlertsEnabled
 
         let now = Date()
         let shouldObserveNow = allowModelLearning && now.timeIntervalSince(lastModelObservationDate) >= 30.0
@@ -1015,12 +1144,27 @@ final class EnergyMonitorStore {
             lastModelObservationDate = now
         }
 
-        let result = await Task.detached(priority: .utility) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], [PowerAdviceItem], SystemPowerState, PowerFeatureVector?, LearnedPowerParameters, Bool) in
+        let result = await Task.detached(priority: .utility) { () -> (BatterySnapshot, USBPowerSnapshot, [RawProcessSample], [AppEnergyItem], [PowerAdviceItem], SystemPowerState, PowerFeatureVector?, LearnedPowerParameters, Bool, NetworkFlowSnapshot?, [OutboundFlowAlert]) in
             let batterySnap = batterySvc.readSnapshot()
             let usbSnap = usbSvc.readSnapshot()
             let samples = scanner.captureUserProcessSamples()
             let sleepPIDs = scanner.captureSleepAssertionPIDs()
             let sysState = adviceSvc.readSystemState()
+
+            var netSnap: NetworkFlowSnapshot? = nil
+            var netAlerts: [OutboundFlowAlert] = []
+            if scanNet {
+                let netSamples = netScanner.captureNetworkSamples()
+                let analysis = netDetector.analyze(
+                    networkSamples: netSamples,
+                    processSamples: samples,
+                    runningApps: runningApps,
+                    trustedIDs: currentTrustedNet,
+                    frozenIDs: currentFrozen
+                )
+                netSnap = analysis.snapshot
+                netAlerts = analysis.alerts
+            }
 
             var featureVec: PowerFeatureVector? = nil
             var didObserveModel = false
@@ -1078,7 +1222,7 @@ final class EnergyMonitorStore {
                 learnedParams: params,
                 usbPower: usbSnap
             )
-            return (batterySnap, usbSnap, samples, scored, advice, sysState, featureVec, params, didObserveModel)
+            return (batterySnap, usbSnap, samples, scored, advice, sysState, featureVec, params, didObserveModel, netSnap, netAlerts)
         }.value
 
         let prevBatt = previousBatterySnapshot
@@ -1095,6 +1239,14 @@ final class EnergyMonitorStore {
         self.learnedParams = result.7
         if result.8 {
             self.lastCalibrationUpdateDate = Date()
+        }
+        if let netSnap = result.9 {
+            self.networkSnapshot = netSnap
+        }
+        if outboundAlertsEnabled {
+            for alert in result.10 {
+                notifications.postOutboundFlowAlert(alert)
+            }
         }
 
         if result.0.systemWatts > 0.1 {

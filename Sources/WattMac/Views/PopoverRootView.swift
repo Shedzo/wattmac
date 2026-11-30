@@ -55,12 +55,14 @@ struct PopoverRootView: View {
                 isRefreshing: store.isRefreshing,
                 showWattsInMenuBar: store.showWattsInMenuBar,
                 vampireAlertsEnabled: store.vampireAlertsEnabled,
+                outboundAlertsEnabled: store.outboundAlertsEnabled,
                 autoLowBatteryEnabled: store.autoPilotLowBatteryEnabled,
                 autoPlugInPerfEnabled: store.autoPilotPlugInPerfEnabled,
                 launchAtLoginEnabled: store.launchAtLoginEnabled,
                 onRefresh: { store.refreshNow() },
                 onToggleMenuBarWatts: { store.showWattsInMenuBar.toggle() },
                 onToggleVampireAlerts: { store.vampireAlertsEnabled.toggle() },
+                onToggleOutboundAlerts: { store.outboundAlertsEnabled.toggle() },
                 onToggleAutoLowBattery: { store.autoPilotLowBatteryEnabled.toggle() },
                 onToggleAutoPlugInPerf: { store.autoPilotPlugInPerfEnabled.toggle() },
                 onToggleLaunchAtLogin: { store.toggleLaunchAtLogin() },
@@ -91,9 +93,10 @@ struct PopoverRootView: View {
             // Decluttered tabs + on-demand search bar (⌘F)
             VStack(spacing: 6) {
                 Picker("", selection: $store.selectedTab) {
-                    Text("Tout (\(store.totalItemCount))").tag(ProcessFilterTab.all)
-                    Text("Apps (\(store.applicationCount))").tag(ProcessFilterTab.application)
-                    Text("Fond (\(store.backgroundCount))").tag(ProcessFilterTab.background)
+                    Text("Tout").tag(ProcessFilterTab.all)
+                    Text("Apps").tag(ProcessFilterTab.application)
+                    Text("Fond").tag(ProcessFilterTab.background)
+                    Text(networkTabTitle).tag(ProcessFilterTab.network)
                     Text(adviceTabTitle).tag(ProcessFilterTab.advice)
                 }
                 .pickerStyle(.segmented)
@@ -127,7 +130,7 @@ struct PopoverRootView: View {
                             .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
-                    } else {
+                    } else if store.selectedTab != .network {
                         // Ultra-slim utility micro-row (saves ~22 pt of visual clutter)
                         HStack(spacing: 7) {
                             if !store.frozenIDs.isEmpty {
@@ -205,6 +208,16 @@ struct PopoverRootView: View {
                     onApply: { item in store.applyAdvice(item) },
                     onUndo: { item in store.undoAdvice(item) }
                 )
+            } else if store.selectedTab == .network {
+                NetworkFlowView(
+                    snapshot: store.networkSnapshot,
+                    searchQuery: store.searchQuery,
+                    frozenIDs: store.frozenIDs,
+                    iconProvider: { item in store.icon(forNetworkItem: item) },
+                    onToggleFreeze: { item in store.toggleFreezeNetworkItem(item) },
+                    onToggleTrust: { item in store.toggleTrustNetworkItem(item) },
+                    onQuit: { item, mode in store.quitNetworkItem(item, mode: mode) }
+                )
             } else if store.visibleItems.isEmpty {
                 emptyStateView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,6 +250,8 @@ struct PopoverRootView: View {
 
             if store.selectedTab == .advice {
                 adviceFooterView
+            } else if store.selectedTab == .network {
+                networkFooterView
             } else {
                 VStack(spacing: 6) {
                     if let feedback = store.adviceFeedback {
@@ -264,8 +279,54 @@ struct PopoverRootView: View {
         .frame(width: WattTheme.popoverWidth, height: WattTheme.popoverHeight)
     }
 
+    private var networkTabTitle: String {
+        store.networkSnapshot.alertCount > 0 ? "Flux · \(store.networkSnapshot.alertCount)" : "Flux"
+    }
+
     private var adviceTabTitle: String {
         store.recommendedAdviceCount > 0 ? "Conseils · \(store.recommendedAdviceCount)" : "Conseils"
+    }
+
+    private var networkFooterView: some View {
+        VStack(spacing: 6) {
+            if let feedback = store.adviceFeedback {
+                feedbackPill(feedback) {
+                    store.dismissAdviceFeedback()
+                }
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("\(store.networkSnapshot.items.count) flux suivis")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Détection locale sans sudo (nettop)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Spacer(minLength: 4)
+
+                Button("Réinit.") {
+                    store.resetNetworkSession()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Remettre à zéro les compteurs de session réseau")
+
+                if store.networkSnapshot.alertCount > 0 {
+                    Button {
+                        store.freezeAllAlertingNetworkItems()
+                    } label: {
+                        Label("Geler alertes (\(store.networkSnapshot.alertCount))", systemImage: "snowflake")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                }
+            }
+        }
     }
 
     private func feedbackPill(_ text: String, onDismiss: @escaping () -> Void) -> some View {
