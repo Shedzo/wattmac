@@ -58,11 +58,21 @@ final class EnergyMonitorStore {
     var applyingPreset: SessionPreset?
     var activePresetReport: PresetApplyReport?
     var isRefreshing: Bool = false
+    var isManualRefreshing: Bool = false
     var isPopoverVisible: Bool = false
     var launchAtLoginEnabled: Bool = false
     var permissionsSnapshot: PermissionsSnapshot?
     var showPermissionsSheet: Bool = false
     var lastCalibrationUpdateDate: Date?
+
+    /// Display-only EMA-smoothed power telemetry for buttery-smooth 60/120 Hz UI updates.
+    /// Raw physics measurements always flow untouched to `AdaptivePowerModel` and `VampireDetector`.
+    var smoothedSystemWatts: Double = 0
+    var smoothedAppsWatts: Double = 0
+    var smoothedBackgroundWatts: Double = 0
+    var smoothedUSBWatts: Double = 0
+    var smoothedBaselineWatts: Double = 0
+    var smoothedItemWattsByID: [String: Double] = [:]
 
     var showWattsInMenuBar: Bool {
         didSet { UserDefaults.standard.set(showWattsInMenuBar, forKey: "wattmac.menubar.showWatts") }
@@ -141,6 +151,8 @@ final class EnergyMonitorStore {
         let initialBattery = batteryService.readSnapshot()
         self.battery = initialBattery
         self.previousBatterySnapshot = initialBattery
+        self.smoothedSystemWatts = initialBattery.systemWatts
+        self.smoothedBaselineWatts = initialBattery.systemWatts
         if initialBattery.systemWatts > 0.1 {
             self.wattHistory.append(WattHistoryPoint(timestamp: Date(), watts: initialBattery.systemWatts, markedClean: false))
         }
@@ -222,10 +234,73 @@ final class EnergyMonitorStore {
         adaptiveModel.flushToDisk()
     }
 
-    func refreshNow() {
+    func refreshNow(userInitiated: Bool = false) {
         Task {
+            if userInitiated {
+                isManualRefreshing = true
+            }
             await performScanCycle(allowModelLearning: true, forceNetworkScan: selectedTab == .network)
+            if userInitiated {
+                try? await Task.sleep(for: .milliseconds(350))
+                isManualRefreshing = false
+            }
         }
+    }
+
+    var displayedSystemWatts: Double {
+        smoothedSystemWatts > 0.05 ? smoothedSystemWatts : battery.systemWatts
+    }
+
+    func displayedWatts(for item: AppEnergyItem) -> Double {
+        if frozenIDs.contains(item.id) { return 0 }
+        return smoothedItemWattsByID[item.id] ?? item.estimatedWatts
+    }
+
+    func updateDisplaySmoothing(
+        batterySnap: BatterySnapshot,
+        scoredItems: [AppEnergyItem],
+        usbWattsRaw: Double,
+        snapImmediately: Bool = false
+    ) {
+        let rawApps = scoredItems.filter { $0.kind == .application }.reduce(0.0) { $0 + $1.estimatedWatts }
+        let rawBg = scoredItems.filter { $0.kind == .background }.reduce(0.0) { $0 + $1.estimatedWatts }
+        let rawSys = batterySnap.systemWatts
+        let rawBaseline = max(0, rawSys - rawApps - rawBg - usbWattsRaw)
+
+        if snapImmediately || smoothedSystemWatts <= 0.05 {
+            smoothedSystemWatts = rawSys
+            smoothedAppsWatts = rawApps
+            smoothedBackgroundWatts = rawBg
+            smoothedUSBWatts = usbWattsRaw
+            smoothedBaselineWatts = rawBaseline
+        } else {
+            smoothedSystemWatts = adaptiveEMA(current: smoothedSystemWatts, target: rawSys)
+            smoothedAppsWatts = adaptiveEMA(current: smoothedAppsWatts, target: rawApps)
+            smoothedBackgroundWatts = adaptiveEMA(current: smoothedBackgroundWatts, target: rawBg)
+            smoothedUSBWatts = adaptiveEMA(current: smoothedUSBWatts, target: usbWattsRaw)
+            smoothedBaselineWatts = max(0, smoothedSystemWatts - smoothedAppsWatts - smoothedBackgroundWatts - smoothedUSBWatts)
+        }
+
+        var nextMap: [String: Double] = [:]
+        nextMap.reserveCapacity(scoredItems.count)
+        for item in scoredItems {
+            if frozenIDs.contains(item.id) || snapImmediately {
+                nextMap[item.id] = item.estimatedWatts
+            } else if let prev = smoothedItemWattsByID[item.id] {
+                nextMap[item.id] = adaptiveEMA(current: prev, target: item.estimatedWatts)
+            } else {
+                nextMap[item.id] = item.estimatedWatts
+            }
+        }
+        smoothedItemWattsByID = nextMap
+    }
+
+    private func adaptiveEMA(current: Double, target: Double) -> Double {
+        let diff = abs(target - current)
+        if diff < 0.02 { return target }
+        // React briskly to genuine step changes (> 35% or > 3W) while gliding smoothly through sensor jitter.
+        let alpha = (diff > max(3.0, current * 0.35)) ? 0.62 : 0.36
+        return current + alpha * (target - current)
     }
 
     // MARK: - Computed Properties (Power, Processes & Presets)
@@ -337,10 +412,11 @@ final class EnergyMonitorStore {
 
     func percentPerMinute(for item: AppEnergyItem) -> Double? {
         guard battery.hasBattery else { return nil }
-        if item.estimatedWatts < 0.05 {
+        let watts = displayedWatts(for: item)
+        if watts < 0.05 {
             return battery.effectiveCapacityWh != nil ? 0.0 : nil
         }
-        return battery.percentPerMinute(forWatts: item.estimatedWatts)
+        return battery.percentPerMinute(forWatts: watts)
     }
 
     var selectedProjectedWatts: Double {

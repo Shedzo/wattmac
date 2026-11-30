@@ -3,6 +3,7 @@ import WattMacCore
 
 struct BatteryHeaderView: View {
     let battery: BatterySnapshot
+    let displayWatts: Double
     let learnedParams: LearnedPowerParameters
     let lastCalibrationUpdate: Date?
     let hasMissingPermissions: Bool
@@ -39,7 +40,8 @@ struct BatteryHeaderView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "bolt.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(WattTheme.color(for: battery.systemWatts))
+                        .foregroundStyle(WattTheme.color(for: displayWatts))
+                        .animation(.smooth(duration: 0.45), value: displayWatts)
                     Text("WattMac")
                         .font(.system(size: 13, weight: .semibold))
                 }
@@ -148,17 +150,17 @@ struct BatteryHeaderView: View {
                         }
 
                         HStack(alignment: .bottom, spacing: 10) {
-                            Text(battery.formattedWatts)
+                            Text(formattedDisplayWatts)
                                 .font(.system(size: 26, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .contentTransition(.numericText())
-                                .animation(.snappy(duration: 0.25), value: battery.formattedWatts)
+                                .contentTransition(.numericText(value: displayWatts))
+                                .animation(.smooth(duration: 0.45), value: formattedDisplayWatts)
                                 .foregroundStyle(.primary)
 
                             if wattHistory.count >= 2 {
                                 WattSparklineView(
                                     points: wattHistory,
-                                    accentColor: WattTheme.color(for: battery.systemWatts)
+                                    accentColor: WattTheme.color(for: displayWatts)
                                 )
                                 .frame(width: 72, height: 22)
                                 .padding(.bottom, 4)
@@ -172,10 +174,13 @@ struct BatteryHeaderView: View {
                                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .contentTransition(.numericText())
+                                    .animation(.smooth(duration: 0.45), value: rateSummary.primary)
                                     .foregroundStyle(rateSummary.color)
                                 Text("· \(rateSummary.perHour)")
                                     .font(.system(size: 10, weight: .medium))
                                     .monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .animation(.smooth(duration: 0.45), value: rateSummary.perHour)
                                     .foregroundStyle(.tertiary)
                             }
                             .help(rateSummary.tooltip)
@@ -226,8 +231,8 @@ struct BatteryHeaderView: View {
                 }
 
                 // Stacked proportion bar: Apps vs Background vs USB-C (when connected) vs Screen/OS
-                if battery.systemWatts >= 0.1 {
-                    VStack(spacing: 4) {
+                if displayWatts >= 0.1 {
+                    VStack(spacing: 4.5) {
                         stackedBreakdownBar
 
                         HStack(spacing: 8) {
@@ -300,42 +305,64 @@ struct BatteryHeaderView: View {
             .joined(separator: "\n")
     }
 
+    private var formattedDisplayWatts: String {
+        if displayWatts < 0.05 {
+            return "— W"
+        }
+        return String(format: "%.1f W", displayWatts)
+    }
+
+    private struct BreakdownRatios: Equatable {
+        let apps: Double
+        let bg: Double
+        let usb: Double
+        let os: Double
+    }
+
+    /// Continuous, zero-pop stacked progress bar: all segments stay mounted and glide together at 60/120 Hz.
     private var stackedBreakdownBar: some View {
         let total = max(appsWatts + backgroundWatts + usbWatts + baselineWatts, 0.1)
         let appsRatio = min(max(appsWatts / total, 0), 1)
         let bgRatio = min(max(backgroundWatts / total, 0), 1 - appsRatio)
         let usbRatio = min(max(usbWatts / total, 0), 1 - appsRatio - bgRatio)
         let osRatio = max(0, 1 - appsRatio - bgRatio - usbRatio)
+        let ratios = BreakdownRatios(apps: appsRatio, bg: bgRatio, usb: usbRatio, os: osRatio)
 
         return GeometryReader { geo in
-            HStack(spacing: 1.5) {
-                if appsRatio > 0.01 {
-                    RoundedRectangle(cornerRadius: 3)
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.24))
+
+                HStack(spacing: 0) {
+                    Rectangle()
                         .fill(Color.blue.gradient)
-                        .frame(width: max(4, geo.size.width * appsRatio - 1))
-                }
-                if bgRatio > 0.01 {
-                    RoundedRectangle(cornerRadius: 3)
+                        .frame(width: max(0, w * ratios.apps))
+
+                    Color.black.opacity(0.22)
+                        .frame(width: (ratios.apps > 0.01 && (ratios.bg > 0.01 || ratios.usb > 0.01 || ratios.os > 0.01)) ? 1 : 0)
+
+                    Rectangle()
                         .fill(Color.orange.gradient)
-                        .frame(width: max(4, geo.size.width * bgRatio - 1))
-                }
-                if usbRatio > 0.01 {
-                    RoundedRectangle(cornerRadius: 3)
+                        .frame(width: max(0, w * ratios.bg))
+
+                    Color.black.opacity(0.22)
+                        .frame(width: (ratios.bg > 0.01 && (ratios.usb > 0.01 || ratios.os > 0.01)) ? 1 : 0)
+
+                    Rectangle()
                         .fill(Color.purple.gradient)
-                        .frame(width: max(4, geo.size.width * usbRatio - 1))
-                }
-                if osRatio > 0.01 {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color.secondary.opacity(0.28))
-                        .frame(maxWidth: .infinity)
+                        .frame(width: max(0, w * ratios.usb))
+
+                    Color.black.opacity(0.22)
+                        .frame(width: (ratios.usb > 0.01 && ratios.os > 0.01) ? 1 : 0)
+
+                    Spacer(minLength: 0)
                 }
             }
-            .animation(.easeInOut(duration: 0.3), value: appsWatts)
-            .animation(.easeInOut(duration: 0.3), value: backgroundWatts)
-            .animation(.easeInOut(duration: 0.3), value: usbWatts)
+            .clipShape(Capsule())
+            .animation(.smooth(duration: 0.6), value: ratios)
         }
-        .frame(height: 5)
-        .clipShape(Capsule())
+        .frame(height: 6)
     }
 
     private func legendDot(color: Color, label: String, watts: Double) -> some View {
@@ -350,23 +377,28 @@ struct BatteryHeaderView: View {
             Text("\(label) \(String(format: "%.1fW", watts))")
                 .font(.system(size: 9.5, weight: .medium))
                 .monospacedDigit()
+                .contentTransition(.numericText(value: watts))
+                .animation(.smooth(duration: 0.45), value: String(format: "%.1f", watts))
                 .foregroundStyle(.secondary)
         }
         .help(ppmText.map { "\(label) : \(String(format: "%.1f W", watts)) · \($0)" } ?? "\(label) : \(String(format: "%.1f W", watts))")
     }
 
     private var batteryRateSummary: (primary: String, perHour: String, color: Color, tooltip: String)? {
-        if let flowPPM = battery.batteryFlowPercentPerMinute {
-            let isCharging = flowPPM >= 0
-            let primary = BatterySnapshot.formatPercentPerMinute(flowPPM, signed: true)
-            let pph = BatterySnapshot.formatPercentPerHour(abs(flowPPM) * 60.0)
-            let color: Color = isCharging ? .green : WattTheme.color(for: battery.systemWatts)
-            let tip = isCharging
-                ? "Vitesse de recharge : \(primary) (≈ +\(pph))"
-                : "Rythme de décharge : \(primary) (≈ -\(pph))"
-            return (primary, isCharging ? "+\(pph)" : "-\(pph)", color, tip)
+        if battery.state == .charging && battery.batteryFlowWatts > 0.2,
+           let chargePPM = battery.percentPerMinute(forWatts: battery.batteryFlowWatts) {
+            let primary = BatterySnapshot.formatPercentPerMinute(chargePPM, signed: true)
+            let pph = BatterySnapshot.formatPercentPerHour(chargePPM * 60.0)
+            return (primary, "+\(pph)", .green, "Vitesse de recharge : \(primary) (≈ +\(pph))")
         }
-        if let sysPPM = battery.systemPercentPerMinute {
+        if battery.state == .battery && displayWatts > 0.05,
+           let drainPPM = battery.percentPerMinute(forWatts: displayWatts) {
+            let primary = BatterySnapshot.formatPercentPerMinute(-drainPPM, signed: true)
+            let pph = BatterySnapshot.formatPercentPerHour(drainPPM * 60.0)
+            return (primary, "-\(pph)", WattTheme.color(for: displayWatts), "Rythme de décharge : \(primary) (≈ -\(pph))")
+        }
+        if displayWatts > 0.05,
+           let sysPPM = battery.percentPerMinute(forWatts: displayWatts) {
             let primary = "≈ \(BatterySnapshot.formatPercentPerMinute(sysPPM))"
             let pph = BatterySnapshot.formatPercentPerHour(sysPPM * 60.0)
             return (primary, pph, .secondary, "Équivalent sur batterie : \(BatterySnapshot.formatPercentPerMinute(sysPPM)) (≈ \(pph))")
@@ -434,34 +466,19 @@ private struct WattSparklineView: View {
             }
 
             ZStack {
-                // Soft gradient area under curve
-                Path { path in
-                    guard let first = coords.first, let last = coords.last else { return }
-                    path.move(to: CGPoint(x: first.x, y: geo.size.height))
-                    path.addLine(to: first)
-                    for pt in coords.dropFirst() {
-                        path.addLine(to: pt)
-                    }
-                    path.addLine(to: CGPoint(x: last.x, y: geo.size.height))
-                    path.closeSubpath()
-                }
-                .fill(
-                    LinearGradient(
-                        colors: [accentColor.opacity(0.24), accentColor.opacity(0.0)],
-                        startPoint: .top,
-                        endPoint: .bottom
+                // Soft gradient area under smooth curve
+                smoothCurvePath(coords: coords, closedToHeight: geo.size.height)
+                    .fill(
+                        LinearGradient(
+                            colors: [accentColor.opacity(0.24), accentColor.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
 
-                // Crisp curve line
-                Path { path in
-                    guard let first = coords.first else { return }
-                    path.move(to: first)
-                    for pt in coords.dropFirst() {
-                        path.addLine(to: pt)
-                    }
-                }
-                .stroke(accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                // Crisp smooth curve line
+                smoothCurvePath(coords: coords, closedToHeight: nil)
+                    .stroke(accentColor.opacity(0.88), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
 
                 // Subtle green dots on Clean / Freeze moments
                 ForEach(Array(points.enumerated()), id: \.element.id) { idx, pt in
@@ -472,6 +489,38 @@ private struct WattSparklineView: View {
                             .position(coords[idx])
                     }
                 }
+            }
+            .animation(.smooth(duration: 0.45), value: points)
+        }
+    }
+
+    private func smoothCurvePath(coords: [CGPoint], closedToHeight height: CGFloat?) -> Path {
+        Path { path in
+            guard let first = coords.first, let last = coords.last else { return }
+            if let height {
+                path.move(to: CGPoint(x: first.x, y: height))
+                path.addLine(to: first)
+            } else {
+                path.move(to: first)
+            }
+            if coords.count == 2 {
+                path.addLine(to: last)
+            } else {
+                for i in 1..<coords.count {
+                    let prev = coords[i - 1]
+                    let curr = coords[i]
+                    let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                    if i == 1 {
+                        path.addLine(to: mid)
+                    } else {
+                        path.addQuadCurve(to: mid, control: prev)
+                    }
+                }
+                path.addQuadCurve(to: last, control: coords[coords.count - 1])
+            }
+            if let height {
+                path.addLine(to: CGPoint(x: last.x, y: height))
+                path.closeSubpath()
             }
         }
     }

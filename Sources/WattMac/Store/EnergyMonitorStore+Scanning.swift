@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WattMacCore
 
 extension EnergyMonitorStore {
@@ -130,6 +131,12 @@ extension EnergyMonitorStore {
         if !result.3.isEmpty {
             self.items = result.3
         }
+        self.updateDisplaySmoothing(
+            batterySnap: result.0,
+            scoredItems: result.3.isEmpty ? self.items : result.3,
+            usbWattsRaw: result.1.totalEstimatedWatts,
+            snapImmediately: true
+        )
         self.lastSystemState = result.4
         self.learnedParams = result.5
         if result.6 {
@@ -171,7 +178,7 @@ extension EnergyMonitorStore {
             }
 
             while !Task.isCancelled && self.isPopoverVisible {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .milliseconds(1200))
                 guard !Task.isCancelled && self.isPopoverVisible else { break }
                 await self.performScanCycle(allowModelLearning: true, forceNetworkScan: false)
             }
@@ -301,12 +308,8 @@ extension EnergyMonitorStore {
         }.value
 
         let prevBatt = previousBatterySnapshot
-        self.battery = result.0
-        self.usbPower = result.1
         self.previousBatterySnapshot = result.0
         self.previousSamples = Dictionary(uniqueKeysWithValues: result.2.map { ($0.pid, $0) })
-        self.items = result.3
-        self.adviceItems = result.4
         self.lastSystemState = result.5
         if let fv = result.6 {
             self.lastFeatureVector = fv
@@ -315,11 +318,38 @@ extension EnergyMonitorStore {
         if result.8 {
             self.lastCalibrationUpdateDate = Date()
         }
-        if let netSnap = result.9 {
-            self.networkSnapshot = netSnap
-            if selectedTab == .network {
-                passiveRefreshAuthorizedBrowserTabs(for: netSnap.items)
+
+        // Compute USB Watts before smoothing so the breakdown bar sums seamlessly.
+        let rawUSBWatts: Double
+        if result.1.hasExternalDevices {
+            let est = result.7.sampleCount >= 20
+                ? result.7.estimatedUSBWatts(allocatedWatts: result.1.totalAllocatedWatts)
+                : result.1.totalEstimatedWatts
+            if result.0.systemWatts > 0.2 {
+                let rawApps = result.3.filter { $0.kind == .application }.reduce(0) { $0 + $1.estimatedWatts }
+                let rawBg = result.3.filter { $0.kind == .background }.reduce(0) { $0 + $1.estimatedWatts }
+                let remaining = max(0, result.0.systemWatts - rawApps - rawBg - 1.8)
+                rawUSBWatts = min(est, remaining)
+            } else {
+                rawUSBWatts = est
             }
+        } else {
+            rawUSBWatts = 0
+        }
+
+        withAnimation(.smooth(duration: 0.55)) {
+            self.battery = result.0
+            self.usbPower = result.1
+            self.updateDisplaySmoothing(batterySnap: result.0, scoredItems: result.3, usbWattsRaw: rawUSBWatts)
+            self.items = result.3
+            self.adviceItems = result.4
+            if let netSnap = result.9 {
+                self.networkSnapshot = netSnap
+            }
+        }
+
+        if let netSnap = result.9, selectedTab == .network {
+            passiveRefreshAuthorizedBrowserTabs(for: netSnap.items)
         }
         if outboundAlertsEnabled {
             for alert in result.10 {
@@ -327,8 +357,8 @@ extension EnergyMonitorStore {
             }
         }
 
-        if result.0.systemWatts > 0.1 {
-            recordSparklinePoint(watts: result.0.systemWatts, markedClean: false)
+        if displayedSystemWatts > 0.1 {
+            recordSparklinePoint(watts: displayedSystemWatts, markedClean: false)
         }
 
         var activeIDs = Set(result.3.map(\.id))
@@ -385,12 +415,14 @@ extension EnergyMonitorStore {
 
     func recordSparklinePoint(watts: Double, markedClean: Bool) {
         let now = Date()
-        if !markedClean, let last = wattHistory.last, now.timeIntervalSince(last.timestamp) < 10.0 {
+        if !markedClean, let last = wattHistory.last, now.timeIntervalSince(last.timestamp) < 4.0 {
             return
         }
-        wattHistory.append(WattHistoryPoint(timestamp: now, watts: watts, markedClean: markedClean))
-        if wattHistory.count > 45 {
-            wattHistory.removeFirst(wattHistory.count - 45)
+        withAnimation(.smooth(duration: 0.45)) {
+            wattHistory.append(WattHistoryPoint(timestamp: now, watts: watts, markedClean: markedClean))
+            if wattHistory.count > 60 {
+                wattHistory.removeFirst(wattHistory.count - 60)
+            }
         }
     }
 

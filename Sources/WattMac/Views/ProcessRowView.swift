@@ -4,6 +4,7 @@ import WattMacCore
 
 struct ProcessRowView: View {
     let item: AppEnergyItem
+    let displayWatts: Double
     let icon: NSImage?
     let showKindBadge: Bool
     let percentPerMinute: Double?
@@ -132,7 +133,7 @@ struct ProcessRowView: View {
 
             Spacer(minLength: 4)
 
-            // Right side: Resume button when frozen, OR hover toolbar (Freeze / Pin / Quit), OR % + Watts
+            // Right side: Resume button when frozen, OR hover quick-actions beside ALWAYS-VISIBLE consumption!
             if isFrozen {
                 HStack(spacing: 4) {
                     Button(action: onToggleFreeze) {
@@ -158,70 +159,79 @@ struct ProcessRowView: View {
                             Image(systemName: "xmark")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.red)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 21, height: 21)
                                 .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
                         .help("Fermer")
                     }
                 }
-            } else if isHovering {
-                HStack(spacing: 4) {
-                    Button(action: onToggleFreeze) {
-                        Image(systemName: "snowflake")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.cyan)
-                            .frame(width: 23, height: 23)
-                            .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Geler (0% CPU sans fermer ni perdre tes onglets)")
-
-                    Button(action: onTogglePin) {
-                        Image(systemName: isPinned ? "pin.slash.fill" : "pin")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(isPinned ? .blue : .secondary)
-                            .frame(width: 23, height: 23)
-                            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help(isPinned ? "Retirer de la liste protégée" : "Toujours garder")
-
-                    Button {
-                        let force = NSEvent.modifierFlags.contains(.option)
-                        onQuit(force ? .force : .graceful)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.red)
-                            .frame(width: 23, height: 23)
-                            .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Fermer (⌥ + clic pour forcer)")
-                }
+                .layoutPriority(1)
             } else {
-                VStack(alignment: .trailing, spacing: 2) {
-                    HStack(spacing: 4.5) {
-                        Circle()
-                            .fill(WattTheme.color(for: item.impactLevel))
-                            .frame(width: 6, height: 6)
+                HStack(spacing: 6) {
+                    if isHovering {
+                        HStack(spacing: 3) {
+                            Button(action: onToggleFreeze) {
+                                Image(systemName: "snowflake")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.cyan)
+                                    .frame(width: 20, height: 20)
+                                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Geler (0% CPU sans fermer ni perdre tes onglets)")
 
-                        Text(primaryMetricText)
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .foregroundStyle(item.impactLevel == .high ? .primary : .secondary)
+                            Button(action: onTogglePin) {
+                                Image(systemName: isPinned ? "pin.slash.fill" : "pin")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(isPinned ? .blue : .secondary)
+                                    .frame(width: 20, height: 20)
+                                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(isPinned ? "Retirer de la liste protégée" : "Toujours garder")
+
+                            Button {
+                                let force = NSEvent.modifierFlags.contains(.option)
+                                onQuit(force ? .force : .graceful)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .frame(width: 20, height: 20)
+                                    .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Fermer (⌥ + clic pour forcer)")
+                        }
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                     }
 
-                    Text(item.formattedWatts)
-                        .font(.system(size: 10, weight: .medium))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .foregroundStyle(.tertiary)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(WattTheme.color(for: item.impactLevel))
+                                .frame(width: 6, height: 6)
+
+                            Text(primaryMetricText)
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .contentTransition(.numericText(value: displayWatts))
+                                .animation(.smooth(duration: 0.45), value: primaryMetricText)
+                                .foregroundStyle(item.impactLevel == .high ? .primary : .secondary)
+                        }
+
+                        Text(formattedDisplayWatts)
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: displayWatts))
+                            .animation(.smooth(duration: 0.45), value: formattedDisplayWatts)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(minWidth: 64, alignment: .trailing)
+                    .help(metricTooltip)
                 }
-                .frame(minWidth: 68, alignment: .trailing)
-                .help(metricTooltip)
+                .layoutPriority(1)
             }
         }
         .padding(.horizontal, 9)
@@ -254,6 +264,13 @@ struct ProcessRowView: View {
         }
     }
 
+    private var formattedDisplayWatts: String {
+        if displayWatts < 0.05 {
+            return "<0.1 W"
+        }
+        return String(format: "%.1f W", displayWatts)
+    }
+
     private var primaryMetricText: String {
         if let ppm = percentPerMinute {
             return BatterySnapshot.formatPercentPerMinute(ppm)
@@ -264,9 +281,9 @@ struct ProcessRowView: View {
     private var metricTooltip: String {
         if let ppm = percentPerMinute {
             let pph = BatterySnapshot.formatPercentPerHour(ppm * 60.0)
-            return "\(BatterySnapshot.formatPercentPerMinute(ppm)) (≈ \(pph)) · \(item.formattedWatts) · \(item.formattedPercentOfTotal) de la conso totale"
+            return "\(BatterySnapshot.formatPercentPerMinute(ppm)) (≈ \(pph)) · \(formattedDisplayWatts) · \(item.formattedPercentOfTotal) de la conso totale"
         }
-        return "\(item.formattedWatts) · \(item.formattedPercentOfTotal) de la conso totale"
+        return "\(formattedDisplayWatts) · \(item.formattedPercentOfTotal) de la conso totale"
     }
 
     @ViewBuilder

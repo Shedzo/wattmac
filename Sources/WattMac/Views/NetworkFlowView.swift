@@ -276,54 +276,60 @@ private struct NetworkFlowRowView: View {
 
                 Spacer(minLength: 4)
 
-                if isHovering && !item.isProtected {
-                    HStack(spacing: 4) {
-                        Button(action: onToggleFreeze) {
-                            Image(systemName: isFrozen ? "play.fill" : "snowflake")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.cyan)
-                                .frame(width: 23, height: 23)
-                                .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .help(isFrozen ? "Reprendre" : "Geler (coupe instantanément l’envoi sans fermer)")
+                HStack(spacing: 6) {
+                    if isHovering && !item.isProtected {
+                        HStack(spacing: 3) {
+                            Button(action: onToggleFreeze) {
+                                Image(systemName: isFrozen ? "play.fill" : "snowflake")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.cyan)
+                                    .frame(width: 20, height: 20)
+                                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(isFrozen ? "Reprendre" : "Geler (coupe instantanément l’envoi sans fermer)")
 
-                        Button(action: onToggleTrust) {
-                            Image(systemName: item.isTrusted ? "checkmark.shield.fill" : "checkmark.shield")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(item.isTrusted ? .blue : .secondary)
-                                .frame(width: 23, height: 23)
-                                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .help(item.isTrusted ? "Retirer des apps réseau approuvées" : "Approuver (ignorer les alertes d’envoi)")
+                            Button(action: onToggleTrust) {
+                                Image(systemName: item.isTrusted ? "checkmark.shield.fill" : "checkmark.shield")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(item.isTrusted ? .blue : .secondary)
+                                    .frame(width: 20, height: 20)
+                                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(item.isTrusted ? "Retirer des apps réseau approuvées" : "Approuver (ignorer les alertes d’envoi)")
 
-                        Button {
-                            let force = NSEvent.modifierFlags.contains(.option)
-                            onQuit(force ? .force : .graceful)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.red)
-                                .frame(width: 23, height: 23)
-                                .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                            Button {
+                                let force = NSEvent.modifierFlags.contains(.option)
+                                onQuit(force ? .force : .graceful)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .frame(width: 20, height: 20)
+                                    .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 5.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Fermer (⌥ + clic pour forcer)")
                         }
-                        .buttonStyle(.plain)
-                        .help("Fermer (⌥ + clic pour forcer)")
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                     }
-                } else {
+
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("↑ \(item.formattedOutRate)")
                             .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
+                            .animation(.smooth(duration: 0.35), value: item.formattedOutRate)
                             .foregroundStyle(outboundColor)
                         Text("↓ \(item.formattedInRate)")
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.smooth(duration: 0.35), value: item.formattedInRate)
                             .foregroundStyle(.tertiary)
                     }
-                    .frame(minWidth: 66, alignment: .trailing)
+                    .frame(minWidth: 64, alignment: .trailing)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.16)) {
@@ -331,6 +337,7 @@ private struct NetworkFlowRowView: View {
                         }
                     }
                 }
+                .layoutPriority(1)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
